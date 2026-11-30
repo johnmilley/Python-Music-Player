@@ -1,0 +1,559 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lp — an album-art-first music player</title>
+<meta name="description" content="lp is a keyboard-friendly desktop music player for your local library, with podcasts, internet radio, synced lyrics and a phone remote. Linux, macOS and Windows.">
+<link rel="icon" type="image/png" href="assets/img/icon.png">
+<meta property="og:title" content="lp — an album-art-first music player">
+<meta property="og:description" content="Square album art, floating controls, your library and lyrics on the side.">
+<meta property="og:image" content="assets/img/dark-full.png">
+<script>
+  // Pick the theme before first paint (saved choice, else the OS preference)
+  (function () {
+    var t = localStorage.getItem('lp-site-theme');
+    if (!t) t = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    document.documentElement.dataset.theme = t;
+  })();
+</script>
+<style>
+  /* ── The app's own type and tokens (src/theme.py) ─────────────── */
+  @font-face { font-family: 'Inter'; src: url('assets/fonts/Inter-Regular.ttf') format('truetype'); font-weight: 400; font-display: swap; }
+  @font-face { font-family: 'Inter'; src: url('assets/fonts/Inter-Bold.ttf') format('truetype'); font-weight: 700; font-display: swap; }
+
+  :root {
+    --radius: 2px;          /* PANEL_RADIUS — squared off, like the app */
+    --btn-radius: 3px;      /* BUTTON_RADIUS */
+    --maxw: 1120px;
+    --font: 'SF Pro Text', 'SF Pro', -apple-system, 'Inter', system-ui, sans-serif;
+    --mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
+  }
+  /* DARK: accent extracted from Leonard Cohen's Recent Songs */
+  [data-theme="dark"] {
+    --bg: #131316; --bg-elevated: #1e1e24; --fg: #f2f2f5; --fg-dim: #9898a3;
+    --hairline: #302f38; --hover: #28282f;
+    --accent: #597db2; --accent-text: #8eaee0; --accent-fg: #ffffff;
+    --scrim: rgba(19, 19, 22, .72); --scrim-fg: #ffffff; --scrim-off: #8a8a94;
+    color-scheme: dark;
+  }
+  /* LIGHT: accent extracted from Carly Rae Jepsen's Dedicated Side B */
+  [data-theme="light"] {
+    --bg: #fafafb; --bg-elevated: #eef0f4; --fg: #16161a; --fg-dim: #74747d;
+    --hairline: #e1e3e8; --hover: #e6e9f0;
+    --accent: #b27d92; --accent-text: #8a5469; --accent-fg: #ffffff;
+    --scrim: rgba(250, 250, 251, .86); --scrim-fg: #16161a; --scrim-off: #9a9aa3;
+    color-scheme: light;
+  }
+  :root { --accent-hover: color-mix(in srgb, var(--accent) 9%, transparent);
+          --accent-cursor: color-mix(in srgb, var(--accent) 25%, transparent); }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 64px; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.6 var(--font); -webkit-font-smoothing: antialiased;
+    transition: background-color .25s, color .25s;
+  }
+  a { color: var(--accent-text); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  img { display: block; max-width: 100%; height: auto; }
+  code, kbd { font-family: var(--mono); font-size: .86em; }
+  code { background: var(--bg-elevated); border: 1px solid var(--hairline); padding: .08em .35em; border-radius: var(--btn-radius); }
+  kbd {
+    display: inline-block; min-width: 1.7em; text-align: center; padding: .05em .45em;
+    background: var(--bg-elevated); border: 1px solid var(--hairline); border-bottom-width: 2px;
+    border-radius: var(--btn-radius); color: var(--fg); white-space: nowrap;
+  }
+  .wrap { max-width: var(--maxw); margin: 0 auto; padding: 0 24px; }
+  ::selection { background: var(--accent); color: var(--accent-fg); }
+
+  /* SVG icons from src/icons, tinted with currentColor */
+  .ico { display: inline-block; width: 20px; height: 20px; background: currentColor; flex: none;
+         -webkit-mask: var(--i) center / contain no-repeat; mask: var(--i) center / contain no-repeat; }
+
+  /* ── Top bar: the library pane's mode-tab row ─────────────────── */
+  header.bar {
+    position: sticky; top: 0; z-index: 20; background: color-mix(in srgb, var(--bg) 88%, transparent);
+    backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border-bottom: 1px solid var(--hairline);
+  }
+  .bar .wrap { display: flex; align-items: center; gap: 6px; height: 56px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; color: var(--fg); margin-right: 14px; font-size: 18px; }
+  .brand:hover { text-decoration: none; }
+  .brand img { width: 26px; height: 26px; border-radius: var(--btn-radius); }
+  .tabs { display: flex; gap: 2px; }
+  .tab {
+    display: flex; align-items: center; gap: 7px; padding: 7px 11px; color: var(--fg-dim);
+    border-radius: var(--btn-radius); font-size: 14px;
+  }
+  .tab:hover { background: var(--accent-hover); color: var(--fg); text-decoration: none; }
+  .tab.on { color: var(--accent-text); }
+  .tab .ico { width: 17px; height: 17px; }
+  .spacer { flex: 1; }
+  .iconbtn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 34px; padding: 0 10px;
+    border: 0; background: transparent; color: var(--fg-dim); border-radius: var(--btn-radius); cursor: pointer;
+    font: 13px var(--font);
+  }
+  .iconbtn:hover { background: var(--accent-hover); color: var(--fg); text-decoration: none; }
+  .iconbtn kbd { font-size: 11px; padding: 0 .35em; }
+
+  /* ── Buttons ───────────────────────────────────────────────────── */
+  .btn {
+    display: inline-flex; align-items: center; gap: 8px; padding: 10px 18px; font: 600 15px var(--font);
+    border-radius: var(--btn-radius); border: 1px solid var(--hairline); color: var(--fg); background: var(--bg-elevated);
+  }
+  .btn:hover { text-decoration: none; border-color: var(--accent); background: var(--accent-hover); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+  .btn.primary:hover { filter: brightness(1.08); background: var(--accent); }
+
+  /* ── Hero ─────────────────────────────────────────────────────── */
+  .hero { padding: 64px 0 40px; }
+  .hero-grid { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 48px; align-items: center; }
+  .eyebrow { color: var(--accent-text); font-size: 13px; letter-spacing: .08em; text-transform: uppercase; font-weight: 700; margin: 0 0 14px; }
+  h1 { font-size: clamp(34px, 4.6vw, 54px); line-height: 1.08; letter-spacing: -.02em; margin: 0 0 18px; }
+  .lede { color: var(--fg-dim); font-size: 18px; margin: 0 0 28px; max-width: 34em; }
+  .cta { display: flex; flex-wrap: wrap; gap: 10px; }
+  .meta { color: var(--fg-dim); font-size: 13px; margin-top: 16px; }
+
+  /* Screenshot frames: the app window's 1px hairline, no rounded corners */
+  .shot { border: 1px solid var(--hairline); border-radius: var(--radius); overflow: hidden; background: var(--bg-elevated);
+          box-shadow: 0 18px 50px -20px rgba(0,0,0,.45); }
+  .shot img { width: 100%; }
+  /* Theme-swapped image pairs */
+  [data-theme="dark"] .only-light, [data-theme="light"] .only-dark { display: none; }
+
+  /* ── Sections ──────────────────────────────────────────────────── */
+  section { padding: 72px 0; border-top: 1px solid var(--hairline); }
+  h2 { font-size: 30px; letter-spacing: -.01em; margin: 0 0 8px; }
+  h3 { font-size: 17px; margin: 0 0 6px; }
+  .sub { color: var(--fg-dim); margin: 0 0 36px; max-width: 46em; }
+
+  /* Feature cards: tracklist rows — accent-tint hover, hairline separators */
+  .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px;
+           background: var(--hairline); border: 1px solid var(--hairline); border-radius: var(--radius); overflow: hidden; }
+  .card { background: var(--bg); padding: 22px 22px 20px; transition: background-color .15s; }
+  .card:hover { background: color-mix(in srgb, var(--accent) 7%, var(--bg)); }
+  .card .ico { width: 22px; height: 22px; color: var(--accent-text); margin-bottom: 12px; }
+  .card p { margin: 0; color: var(--fg-dim); font-size: 14.5px; }
+
+  .adv { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px 40px; }
+  .adv div { padding: 14px 0 14px 16px; border-left: 2px solid var(--hairline); }
+  .adv div:hover { border-left-color: var(--accent); }
+  .adv p { margin: 0; color: var(--fg-dim); font-size: 14.5px; }
+
+  /* ── Gallery ───────────────────────────────────────────────────── */
+  .seg { display: inline-flex; border: 1px solid var(--hairline); border-radius: var(--btn-radius); overflow: hidden; margin-bottom: 28px; }
+  .seg button { border: 0; background: transparent; color: var(--fg-dim); font: 600 13px var(--font); padding: 8px 16px; cursor: pointer; }
+  .seg button + button { border-left: 1px solid var(--hairline); }
+  .seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-fg); }
+  .gallery { display: grid; grid-template-columns: 1.55fr 1fr; gap: 20px; }
+  .gallery figure { margin: 0; }
+  .gallery figure.wide { grid-column: 1 / -1; }
+  .gallery figcaption { color: var(--fg-dim); font-size: 13.5px; margin-top: 10px; }
+  .gallery figcaption b { color: var(--fg); font-weight: 600; }
+  .gallery .pair { display: grid; grid-template-columns: minmax(0, 456px) 1fr; align-items: start; gap: 20px; grid-column: 1 / -1; }
+  .credit { color: var(--fg-dim); font-size: 12.5px; margin-top: 18px; }
+
+  /* ── Download ──────────────────────────────────────────────────── */
+  .dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-bottom: 36px; }
+  .os { border: 1px solid var(--hairline); border-radius: var(--radius); padding: 20px; background: var(--bg-elevated); display: flex; flex-direction: column; gap: 10px; }
+  .os h3 { margin: 0; }
+  .os p { margin: 0; color: var(--fg-dim); font-size: 14px; flex: 1; }
+  .os .btn { align-self: flex-start; }
+  .os.mine { border-color: var(--accent); }
+  .os.mine h3::after { content: '  · your system'; color: var(--accent-text); font-weight: 400; font-size: 13px; }
+
+  pre {
+    background: var(--bg-elevated); border: 1px solid var(--hairline); border-radius: var(--radius);
+    padding: 16px 18px; overflow-x: auto; font: 13.5px/1.6 var(--mono); margin: 12px 0 20px;
+  }
+  pre .c { color: var(--fg-dim); }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; }
+  .two > * { min-width: 0; }
+
+  /* ── Usage: steps ─────────────────────────────────────────────── */
+  ol.steps { list-style: none; counter-reset: s; padding: 0; margin: 0; display: grid; gap: 18px; }
+  ol.steps li { counter-increment: s; position: relative; padding-left: 46px; }
+  ol.steps li::before {
+    content: counter(s); position: absolute; left: 0; top: 1px; width: 30px; height: 30px; display: grid; place-items: center;
+    background: var(--accent-cursor); color: var(--fg); font-weight: 700; font-size: 14px; border-radius: var(--btn-radius);
+  }
+  ol.steps p { margin: 0; color: var(--fg-dim); font-size: 15px; }
+
+  /* Key tables: tracklist styling, current row = accent cursor tint */
+  .keys { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 28px 40px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14.5px; }
+  caption { text-align: left; font-weight: 700; padding-bottom: 8px; font-size: 15px; }
+  td { padding: 6px 8px; border-top: 1px solid var(--hairline); vertical-align: top; }
+  td:first-child { white-space: nowrap; width: 1%; padding-right: 16px; }
+  td:last-child { color: var(--fg-dim); }
+  tr:hover td { background: var(--accent-hover); }
+  tr:hover td:last-child { color: var(--fg); }
+
+  .gestures { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; margin-bottom: 40px; }
+  .gestures div { background: var(--bg-elevated); border: 1px solid var(--hairline); border-radius: var(--radius); padding: 14px 16px; font-size: 14.5px; }
+  .gestures b { display: block; color: var(--fg); margin-bottom: 2px; }
+  .gestures span { color: var(--fg-dim); }
+
+  .note { border-left: 2px solid var(--accent); background: var(--accent-hover); padding: 12px 16px; border-radius: 0 var(--radius) var(--radius) 0; font-size: 14.5px; color: var(--fg); margin: 18px 0; }
+
+  /* ── Footer: a floating ControlPanel scrim ──────────────────────── */
+  footer { padding: 40px 0 70px; border-top: 1px solid var(--hairline); }
+  .panel {
+    max-width: 420px; margin: 0 auto; background: var(--scrim); color: var(--scrim-fg); border-radius: var(--radius);
+    padding: 12px 14px 10px; box-shadow: 0 6px 24px rgba(0,0,0,.28); border: 1px solid var(--hairline);
+  }
+  .panel .r1 { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14px; }
+  .panel .r1 span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .panel .r2 { display: flex; align-items: center; gap: 10px; font-size: 11px; margin: 8px 0 10px; font-variant-numeric: tabular-nums; }
+  .panel .bar { flex: 1; height: 4px; background: color-mix(in srgb, var(--scrim-fg) 22%, transparent); position: relative; }
+  .panel .bar i { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--accent); transition: width .2s linear; }
+  .panel .r3 { display: flex; align-items: center; justify-content: space-between; }
+  .panel .r3 .mid { display: flex; gap: 4px; }
+  .panel a, .panel button { color: var(--scrim-fg); background: none; border: 0; padding: 6px; border-radius: var(--btn-radius); cursor: pointer; display: inline-flex; }
+  .panel a:hover, .panel button:hover { background: var(--accent-hover); text-decoration: none; }
+  .panel .off { color: var(--scrim-off); }
+  .panel .heart { color: var(--accent-text); border-radius: 50%; }
+  .foot { text-align: center; color: var(--fg-dim); font-size: 13px; margin-top: 26px; }
+
+  @media (max-width: 880px) {
+    .hero-grid, .two { grid-template-columns: 1fr; }
+    .gallery, .gallery .pair, .dl { grid-template-columns: 1fr; }
+    .cards { grid-template-columns: 1fr 1fr; }
+    .tab .lbl { display: none; }
+    .iconbtn kbd { display: none; }
+  }
+  @media (max-width: 520px) { .tabs { display: none; } .cards { grid-template-columns: 1fr; } }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { transition: none !important; } }
+</style>
+</head>
+<body>
+
+<header class="bar">
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="assets/img/icon.png" alt="">lp</a>
+    <nav class="tabs" aria-label="Sections">
+      <a class="tab" href="#features"><i class="ico" style="--i:url(assets/icons/music_note.svg)"></i><span class="lbl">Features</span></a>
+      <a class="tab" href="#screens"><i class="ico" style="--i:url(assets/icons/tracklist.svg)"></i><span class="lbl">Screens</span></a>
+      <a class="tab" href="#download"><i class="ico" style="--i:url(assets/icons/radio_waves.svg)"></i><span class="lbl">Download</span></a>
+      <a class="tab" href="#usage"><i class="ico" style="--i:url(assets/icons/lyrics.svg)"></i><span class="lbl">Usage</span></a>
+      <a class="tab" href="#keys"><i class="ico" style="--i:url(assets/icons/heart.svg)"></i><span class="lbl">Keys</span></a>
+    </nav>
+    <div class="spacer"></div>
+    <button class="iconbtn" id="theme-btn" title="Toggle dark / light (Shift+D, just like the app)">
+      <span id="theme-label">Light</span><kbd>⇧D</kbd>
+    </button>
+    <a class="iconbtn" href="https://github.com/johnmilley/Python-Music-Player" title="Source on GitHub">GitHub</a>
+  </div>
+</header>
+
+<main id="top">
+  <!-- ── Hero ─────────────────────────────────────────────────── -->
+  <div class="hero">
+    <div class="wrap hero-grid">
+      <div>
+        <p class="eyebrow">Desktop music player · v2</p>
+        <h1>The album art is the window.</h1>
+        <p class="lede">lp plays your local music library, podcasts and internet radio. The cover fills a square window, the controls float over it, and the library and synced lyrics open beside it. You can drive the whole thing from the keyboard with vim keys.</p>
+        <div class="cta">
+          <a class="btn primary" href="#download">Download</a>
+          <a class="btn" href="#usage">How to use it</a>
+        </div>
+        <p class="meta">Free and open source (MIT) · Linux, macOS, Windows</p>
+      </div>
+      <div class="shot">
+        <img class="only-dark" src="assets/img/dark-full.png" width="913" height="457"
+             alt="lp in dark mode playing Leonard Cohen's Recent Songs: tracklist pane on the left, album art with a floating control panel in the middle, synced lyrics on the right">
+        <img class="only-light" src="assets/img/light-full.png" width="1080" height="480"
+             alt="lp in light mode playing Carly Rae Jepsen's Dedicated Side B: tracklist, album art with floating controls, and synced lyrics">
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Features ─────────────────────────────────────────────── -->
+  <section id="features">
+    <div class="wrap">
+      <h2>Features</h2>
+      <p class="sub">Four listening modes sit behind one set of controls. The colours change with whatever you're playing.</p>
+      <div class="cards">
+        <div class="card"><i class="ico" style="--i:url(assets/icons/music_note.svg)"></i>
+          <h3>Your music, from folders</h3>
+          <p>Point lp at a music folder and browse it as a tree. It plays FLAC, MP3 and anything else mutagen can read, and it copes with big libraries on a NAS.</p></div>
+        <div class="card"><i class="ico" style="--i:url(assets/icons/podcast.svg)"></i>
+          <h3>Podcasts</h3>
+          <p>Search iTunes or add an RSS feed. Episodes download before they play and pick up where you left off. Show notes get clickable timestamps.</p></div>
+        <div class="card"><i class="ico" style="--i:url(assets/icons/radio_waves.svg)"></i>
+          <h3>Internet radio</h3>
+          <p>Find stations through Radio Browser and save the ones you like. Live "now playing" metadata shows up in the panel, and you can give each station its own art.</p></div>
+        <div class="card"><i class="ico" style="--i:url(assets/icons/heart.svg)"></i>
+          <h3>Favourites &amp; playlists</h3>
+          <p>Heart a track from the control panel, the tracklist or your phone. Playlists can mix albums and still play each song with its own cover.</p></div>
+        <div class="card"><i class="ico" style="--i:url(assets/icons/lyrics.svg)"></i>
+          <h3>Synced lyrics</h3>
+          <p>Lyrics come from LRCLIB and are saved next to the album. Timed lyrics scroll with the song, and clicking a line seeks to it.</p></div>
+        <div class="card"><i class="ico" style="--i:url(assets/icons/shuffle.svg)"></i>
+          <h3>Colours from the cover</h3>
+          <p>The accent colour is taken from the album art and checked for contrast, so it stays readable. Dark and light themes are both built in. This page does the same thing: try <kbd>⇧D</kbd>.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── Screens ──────────────────────────────────────────────── -->
+  <section id="screens">
+    <div class="wrap">
+      <h2>Screens</h2>
+      <p class="sub">Open as much or as little as you like. With no panes open, it's just the cover. The control panel hides itself when you stop moving the mouse.</p>
+      <div class="seg" role="group" aria-label="Screenshot theme">
+        <button data-set="dark">Dark · Recent Songs</button>
+        <button data-set="light">Light · Dedicated Side B</button>
+      </div>
+      <div class="gallery">
+        <figure class="wide">
+          <div class="shot">
+            <img class="only-dark" src="assets/img/dark-full.png" width="913" height="457" alt="Dark mode with the library pane, album art and lyrics pane all open" loading="lazy">
+            <img class="only-light" src="assets/img/light-full.png" width="1080" height="480" alt="Light mode with the library pane, album art and lyrics pane all open" loading="lazy">
+          </div>
+          <figcaption><b>Everything open.</b> The tracklist is on the left with the playing song in bold. The lyrics on the right follow the song. Opening a pane makes the window wider so the art stays the same size.</figcaption>
+        </figure>
+        <figure>
+          <div class="shot">
+            <img class="only-dark" src="assets/img/dark-lyrics.png" width="684" height="456" alt="Dark mode: album art with the lyrics pane open" loading="lazy">
+            <img class="only-light" src="assets/img/light-lyrics.png" width="780" height="480" alt="Light mode: album art with the lyrics pane open" loading="lazy">
+          </div>
+          <figcaption><b>Art + lyrics.</b> Press <kbd>0</kbd> to show or hide the lyrics pane.</figcaption>
+        </figure>
+        <figure>
+          <div class="shot">
+            <img class="only-dark" src="assets/img/dark-overlay.png" width="456" height="456" alt="Dark mode: just the album art with the floating control panel" loading="lazy">
+            <img class="only-light" src="assets/img/light-overlay.png" width="480" height="480" alt="Light mode: just the album art with the floating control panel" loading="lazy">
+          </div>
+          <figcaption><b>Just the stage.</b> The controls float over the art on a see-through panel.</figcaption>
+        </figure>
+        <figure class="wide">
+          <div class="pair">
+            <div class="shot">
+              <img class="only-dark" src="assets/img/dark-art.png" width="456" height="456" alt="Dark mode: the album art alone, controls hidden" loading="lazy">
+              <img class="only-light" src="assets/img/light-art.png" width="480" height="480" alt="Light mode: the album art alone, controls hidden" loading="lazy">
+            </div>
+            <div>
+              <h3>Idle</h3>
+              <p class="sub" style="margin-bottom:16px">When the mouse stops, the panel fades out and only the album cover is left on screen. Keep the window small and always on top (<kbd>⇧T</kbd>), or pin the controls so they stay visible (<kbd>⇧P</kbd>).</p>
+              <p class="sub" style="margin-bottom:0">For a bigger view, <b>Max mode</b> (<kbd>⇧M</kbd> or double-click the art) goes fullscreen with the tracklist and lyrics next to the cover. Arrow keys step through the album's other scans: back covers, inserts and labels.</p>
+            </div>
+          </div>
+        </figure>
+      </div>
+      <p class="credit">Album art shown: Leonard Cohen, <i>Recent Songs</i> (1979); Carly Rae Jepsen, <i>Dedicated Side B</i> (2020). Used here to show the player and belonging to their respective owners.</p>
+    </div>
+  </section>
+
+  <!-- ── Advanced ─────────────────────────────────────────────── -->
+  <section id="advanced">
+    <div class="wrap">
+      <h2>Advanced features</h2>
+      <p class="sub">Most of these stay out of the way until you need them.</p>
+      <div class="adv">
+        <div><h3>Phone remote (web app)</h3><p>Turn on Preferences → Remote Access and lp starts a small web server that streams your library to your phone's browser. Add it to your home screen to use it like an app. It has the same control panel, shuffle and repeat, lyrics, favourites and lock-screen controls, and you can photograph a CD booklet to add it to the album's art.</p></div>
+        <div><h3>Listening stats</h3><p>A play counts after you've listened to half the track or four minutes, the same rule Last.fm uses. Preferences → Listening Stats shows top artists, albums and tracks, a calendar and your play history, and you can click through by year, month, artist or album.</p></div>
+        <div><h3>Jump anywhere: <kbd>Ctrl</kbd>+<kbd>K</kbd></h3><p>Search your whole library for artists, albums and songs. Type a few letters of each word, like <code>big pi</code>, and press <kbd>Enter</kbd> to open an album or play a song. It works in max mode too.</p></div>
+        <div><h3>Album art finder</h3><p>Find covers through iTunes, or download back covers, inserts and labels from Discogs into the album's art gallery. You can also add image files from your own folders.</p></div>
+        <div><h3>Lyrics tools</h3><p>Right-click the lyrics to search LRCLIB for a different version, open the lyrics folder to edit the file by hand and reload it, or switch an album to static lyrics (no timing) when it's a live recording.</p></div>
+        <div><h3>Browsing doesn't stop the music</h3><p>You can look through other albums, feeds or modes while a song keeps playing. A <b>Now playing</b> link (or <kbd>n</kbd>) takes you back to it in any mode.</p></div>
+        <div><h3>Shuffle &amp; repeat that make sense</h3><p>Shuffle plays every track once before repeating any, and <i>previous</i> goes back to the song you actually just heard. Repeat cycles through off, all and one.</p></div>
+        <div><h3>Resizable, remembered layout</h3><p>Drag the edge between a pane and the art to resize the pane, or double-click it to reset. lp remembers pane widths, window position, volume, text size and panel opacity between sessions.</p></div>
+        <div><h3>Chords &amp; tabs</h3><p>Right-click any track and choose <i>Look Up Chords / Tab</i> to search for it in your browser.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── Download ─────────────────────────────────────────────── -->
+  <section id="download">
+    <div class="wrap">
+      <h2>Download</h2>
+      <p class="sub">Ready-to-run builds of the latest release are made automatically for every tagged version. You don't need to install Python.</p>
+      <div class="dl">
+        <div class="os" data-os="linux">
+          <h3>Linux</h3>
+          <p>Extract the archive and run <code>lp/lp</code>. To add lp to your app launcher with its icon, run <code>install-icon.sh</code> from the repo.</p>
+          <a class="btn primary" href="https://github.com/johnmilley/Python-Music-Player/releases/latest/download/lp-linux.tar.gz">lp-linux.tar.gz</a>
+        </div>
+        <div class="os" data-os="mac">
+          <h3>macOS</h3>
+          <p>Extract the archive and open <code>lp.app</code>. The build isn't signed, so the first time you open it, right-click → <i>Open</i>, or run <code>xattr -dr com.apple.quarantine lp.app</code>.</p>
+          <a class="btn primary" href="https://github.com/johnmilley/Python-Music-Player/releases/latest/download/lp-macos.tar.gz">lp-macos.tar.gz</a>
+        </div>
+        <div class="os" data-os="win">
+          <h3>Windows</h3>
+          <p>Unzip and run <code>lp\lp.exe</code>. If SmartScreen warns you about an unrecognised app, choose <i>More info → Run anyway</i>.</p>
+          <a class="btn primary" href="https://github.com/johnmilley/Python-Music-Player/releases/latest/download/lp-windows.zip">lp-windows.zip</a>
+        </div>
+      </div>
+      <p class="sub" style="margin-bottom:0">Older versions and release notes are on the <a href="https://github.com/johnmilley/Python-Music-Player/releases">Releases page</a>.</p>
+
+      <div class="two" style="margin-top:40px">
+        <div>
+          <h3>Run from source</h3>
+          <p class="sub" style="margin:0">Requires Python 3.12.</p>
+<pre>git clone https://github.com/johnmilley/Python-Music-Player.git
+cd Python-Music-Player
+python -m venv venv
+source venv/bin/activate   <span class="c"># Windows: venv\Scripts\activate</span>
+pip install -r requirements.txt
+python src/app.py</pre>
+          <p class="sub" style="margin:0">On Linux, also install the audio and windowing libraries:</p>
+<pre>sudo apt-get install -y libasound2-dev libxcb-xinerama0 libxkbcommon-x11-0</pre>
+        </div>
+        <div>
+          <h3>Build your own executable</h3>
+          <p class="sub" style="margin:0">PyInstaller writes the app to <code>dist/lp</code> (<code>dist/lp.app</code> on macOS).</p>
+<pre>pip install -r requirements.txt
+pyinstaller lp.spec</pre>
+          <p class="sub" style="margin:0">lp uses SF Pro if it's installed (it comes with macOS) and the bundled Inter font everywhere else.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── Usage ────────────────────────────────────────────────── -->
+  <section id="usage">
+    <div class="wrap">
+      <h2>Getting started</h2>
+      <p class="sub">Getting set up takes about a minute.</p>
+      <div class="two">
+        <ol class="steps">
+          <li><h3>Point it at your music</h3><p>Open the ⋯ menu (the button on the panel, a right-click on the art, or <kbd>o</kbd>) and go to <i>Preferences → Music Library…</i>. Choose the folder that holds your artist and album folders. lp treats any folder with audio files directly inside it as an album.</p></li>
+          <li><h3>Open the library</h3><p>Press <kbd>1</kbd> or click the list icon at the left of the panel. Browse with <kbd>j</kbd>/<kbd>k</kbd>, open an album with <kbd>l</kbd> or <kbd>Enter</kbd>, and play a track with <kbd>Enter</kbd>. Press <kbd>h</kbd> to go back up.</p></li>
+          <li><h3>Turn on lyrics</h3><p>Press <kbd>0</kbd> or click the speech bubble at the right of the panel. Lyrics download in the background and are saved in a <code>lyrics/</code> folder inside the album.</p></li>
+          <li><h3>Try the other modes</h3><p>Press <kbd>2</kbd> for podcasts, <kbd>3</kbd> for radio and <kbd>4</kbd> for favourites. Pressing the number of the mode you're already in hides or shows the library pane.</p></li>
+          <li><h3>Optional: take it to your phone</h3><p>Go to <i>Preferences → Remote Access…</i>, switch it on, and open the address it shows on your phone using the token. For HTTPS and listening away from home, run <a href="https://tailscale.com">Tailscale</a> on your computer and use <code>tailscale serve --bg 8642</code>. Lock-screen controls only work over HTTPS.</p></li>
+        </ol>
+        <div>
+          <h3 style="margin-bottom:14px">Mouse gestures</h3>
+          <div class="gestures" style="grid-template-columns:1fr 1fr">
+            <div><b>Drag the art</b><span>moves the window</span></div>
+            <div><b>Double-click the art</b><span>opens max mode</span></div>
+            <div><b>Right-click the art</b><span>opens the ⋯ menu</span></div>
+            <div><b>Scroll over the art</b><span>changes the volume</span></div>
+            <div><b>Drag a pane edge</b><span>resizes the pane (double-click to reset)</span></div>
+            <div><b>Click a lyric line</b><span>jumps to that point in the song</span></div>
+          </div>
+          <div class="note">Quick Tips pop up when lp starts, until you tick <i>Don't show this at startup</i>. You can bring them back from <i>Help → Quick Tips</i>, and <kbd>?</kbd> lists every shortcut.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── Keys ─────────────────────────────────────────────────── -->
+  <section id="keys">
+    <div class="wrap">
+      <h2>Keyboard</h2>
+      <p class="sub">Every list uses the same keys: <kbd>→</kbd>/<kbd>l</kbd>/<kbd>Enter</kbd> to go forward and <kbd>←</kbd>/<kbd>h</kbd>/<kbd>Backspace</kbd> to go back. Shortcuts don't fire while you're typing in a search box.</p>
+      <div class="keys">
+        <table>
+          <caption>Playback</caption>
+          <tr><td><kbd>p</kbd></td><td>Play / pause</td></tr>
+          <tr><td><kbd>&gt;</kbd> <kbd>&lt;</kbd></td><td>Next / previous track (podcasts: ±30s)</td></tr>
+          <tr><td><kbd>f</kbd> <kbd>b</kbd></td><td>Seek forward / back 5s</td></tr>
+          <tr><td><kbd>.</kbd> <kbd>,</kbd></td><td>Volume up / down 5%</td></tr>
+          <tr><td><kbd>m</kbd></td><td>Mute / unmute</td></tr>
+          <tr><td><kbd>s</kbd></td><td>Shuffle</td></tr>
+          <tr><td><kbd>⇧H</kbd></td><td>Favourite the playing track</td></tr>
+        </table>
+        <table>
+          <caption>Library</caption>
+          <tr><td><kbd>j</kbd> <kbd>k</kbd></td><td>Down / up in any list</td></tr>
+          <tr><td><kbd>l</kbd> <kbd>Enter</kbd></td><td>Open the album, feed or collection, or play the track</td></tr>
+          <tr><td><kbd>h</kbd> <kbd>⌫</kbd></td><td>Back up to the library</td></tr>
+          <tr><td><kbd>Tab</kbd></td><td>Switch between the library and the tracklist</td></tr>
+          <tr><td><kbd>n</kbd></td><td>Go to what's playing</td></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>K</kbd></td><td>Search artists, albums and songs</td></tr>
+          <tr><td><kbd>/</kbd></td><td>Search the focused list</td></tr>
+        </table>
+        <table>
+          <caption>Window</caption>
+          <tr><td><kbd>1</kbd>–<kbd>4</kbd></td><td>Music · Podcasts · Radio · Favourites</td></tr>
+          <tr><td><kbd>0</kbd></td><td>Lyrics / show-notes pane</td></tr>
+          <tr><td><kbd>⇧M</kbd></td><td>Max mode (<kbd>Esc</kbd> exits)</td></tr>
+          <tr><td><kbd>⇧T</kbd></td><td>Always on top</td></tr>
+          <tr><td><kbd>⇧P</kbd></td><td>Pin the controls</td></tr>
+          <tr><td><kbd>⇧D</kbd></td><td>Dark / light</td></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>=</kbd> / <kbd>−</kbd></td><td>Text size</td></tr>
+          <tr><td><kbd>o</kbd> · <kbd>?</kbd> · <kbd>q</kbd></td><td>Menu · Shortcuts · Quit</td></tr>
+        </table>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="panel" aria-label="Page controls">
+      <div class="r1"><span id="np">lp — The album art is the window.</span><span class="heart"><i class="ico" style="--i:url(assets/icons/heart_outline.svg);width:18px;height:18px"></i></span></div>
+      <div class="r2"><span id="pos">0:00</span><div class="bar"><i id="prog"></i></div><span id="len">-0:00</span></div>
+      <div class="r3">
+        <a href="#features" title="Features"><i class="ico" style="--i:url(assets/icons/tracklist.svg)"></i></a>
+        <div class="mid">
+          <a href="#screens" class="off" title="Screens"><i class="ico" style="--i:url(assets/icons/shuffle.svg)"></i></a>
+          <a href="#top" title="Back to top"><i class="ico" style="--i:url(assets/icons/skip_previous.svg)"></i></a>
+          <a href="#download" title="Download"><i class="ico" style="--i:url(assets/icons/pause.svg)"></i></a>
+          <a href="#usage" title="Usage"><i class="ico" style="--i:url(assets/icons/skip_next.svg)"></i></a>
+          <a href="#keys" class="off" title="Keyboard"><i class="ico" style="--i:url(assets/icons/repeat.svg)"></i></a>
+        </div>
+        <a href="https://github.com/johnmilley/Python-Music-Player" title="GitHub"><i class="ico" style="--i:url(assets/icons/more_horiz.svg)"></i></a>
+      </div>
+    </div>
+    <p class="foot">lp is MIT licensed · Inter typeface under the SIL Open Font License · <a href="https://github.com/johnmilley/Python-Music-Player">Source on GitHub</a></p>
+  </div>
+</footer>
+
+<script>
+  var root = document.documentElement;
+  function setTheme(t) {
+    root.dataset.theme = t;
+    localStorage.setItem('lp-site-theme', t);
+    document.getElementById('theme-label').textContent = t === 'dark' ? 'Light' : 'Dark';
+    document.querySelectorAll('.seg button').forEach(function (b) {
+      b.setAttribute('aria-pressed', String(b.dataset.set === t));
+    });
+  }
+  setTheme(root.dataset.theme);
+  document.getElementById('theme-btn').onclick = function () { setTheme(root.dataset.theme === 'dark' ? 'light' : 'dark'); };
+  document.querySelectorAll('.seg button').forEach(function (b) { b.onclick = function () { setTheme(b.dataset.set); }; });
+
+  // Shift+D toggles the theme; j/k scroll, like the app's lists
+  addEventListener('keydown', function (e) {
+    if (e.ctrlKey || e.metaKey || e.altKey || /input|textarea/i.test(e.target.tagName)) return;
+    if (e.key === 'D' && e.shiftKey) setTheme(root.dataset.theme === 'dark' ? 'light' : 'dark');
+    else if (e.key === 'j') scrollBy({ top: 120 });
+    else if (e.key === 'k') scrollBy({ top: -120 });
+  });
+
+  // Highlight the current section's tab
+  var tabs = document.querySelectorAll('.tab');
+  var io = new IntersectionObserver(function (entries) {
+    entries.forEach(function (en) {
+      if (!en.isIntersecting) return;
+      tabs.forEach(function (t) { t.classList.toggle('on', t.getAttribute('href') === '#' + en.target.id); });
+    });
+  }, { rootMargin: '-45% 0px -50% 0px' });
+  document.querySelectorAll('section[id]').forEach(function (s) { io.observe(s); });
+
+  // Footer panel: page scroll is the "track" progress
+  var prog = document.getElementById('prog'), pos = document.getElementById('pos'), len = document.getElementById('len');
+  var total = 233; // This Love Isn't Crazy, 3:53
+  function fmt(s) { return Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0'); }
+  function onScroll() {
+    var max = document.documentElement.scrollHeight - innerHeight;
+    var f = max > 0 ? Math.min(1, scrollY / max) : 0;
+    prog.style.width = (f * 100) + '%';
+    pos.textContent = fmt(f * total); len.textContent = '-' + fmt(total - f * total);
+  }
+  addEventListener('scroll', onScroll, { passive: true }); onScroll();
+
+  // Highlight the visitor's OS in the download cards
+  var ua = navigator.userAgent, os = /Win/.test(ua) ? 'win' : /Mac/.test(ua) ? 'mac' : /Linux|X11/.test(ua) && !/Android/.test(ua) ? 'linux' : '';
+  if (os) document.querySelector('.os[data-os="' + os + '"]').classList.add('mine');
+</script>
+</body>
+</html>
