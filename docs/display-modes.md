@@ -21,6 +21,11 @@ fullscreen view.
   library pane (1-4)       the stage          lyrics pane (0)
 ```
 
+- **Panes slide out from behind the art.** The lyrics pane glides out of
+  the art's right edge and gets pulled back in when closed. The library
+  pane's frame appears at once and its contents slide out from under the
+  art. (On Linux Wayland sessions lp runs through XWayland so it can move
+  its own window and keep the art in place.)
 - **The art stays square.** With no panes open the window keeps itself
   square while you resize it. Opening a pane *widens the window* by the
   pane's width instead of squeezing the art; the left pane shifts the
@@ -108,8 +113,10 @@ Station Art (radio), Help, Quit.
 
 ## Max mode (`Shift+M`, or double-click the art)
 
-Fullscreen art beside a side column with the tracklist and lyrics panes
-(any of `1`-`4` / `0`), borrowed from the main window — same content, same highlight.
+Fullscreen art with the tracklist sliding in on its left (any of `1`-`4`)
+and the lyrics on its right (`0`), both in large type and borrowed from the
+main window — same content, same highlight. The song title above the lyrics
+is centered and larger still.
 The same control panel floats over the art on mouse movement, ⋯ menu
 included (also on right-click); `Esc`, the corner ✕ or the panel's ✕ exits.
 

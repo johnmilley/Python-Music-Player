@@ -13,13 +13,15 @@ lyrics, and vim-style keyboard navigation.
   Browser, live now-playing metadata
 - **Lyrics** — synced (`.lrc`) or plain lyrics fetched from LRCLIB, auto-scroll
   and click-to-seek on the active line
-- **Max mode** (`Shift+M`) — fullscreen album art + lyrics view
+- **Max mode** (`Shift+M`) — fullscreen album art with a large-type tracklist
+  (slides in from the left) and lyrics
 - **Vim-style navigation** — `j`/`k`/`h`/`l`, `/` to search, full keyboard
   control over playback (see [docs/keyboard-shortcuts.md](docs/keyboard-shortcuts.md))
 - **Theming** — light/dark themes with an accent color auto-extracted from
   album art
 - **Art-first window** — square album art with floating controls; the
-  library (mode tabs + album drill-down) and lyrics open as side panes —
+  library (mode tabs + album drill-down) and lyrics open as side panes
+  that slide out from behind the art —
   see [docs/display-modes.md](docs/display-modes.md)
 - **Favourites & playlists**, shuffle/repeat, and a phone remote (web client)
 
