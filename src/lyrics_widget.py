@@ -11,8 +11,8 @@ import html as html_mod
 import bisect
 import re
 
-from PyQt5.QtWidgets import QWidget, QVBoxLayout, QTextBrowser
-from PyQt5.QtCore import Qt, pyqtSignal
+from PyQt5.QtWidgets import QWidget, QVBoxLayout, QTextBrowser, QAction, QToolTip
+from PyQt5.QtCore import Qt, pyqtSignal, QPoint
 from PyQt5.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
 
 import theme
@@ -35,6 +35,11 @@ def parse_lrc(text):
 class LyricsWidget(QWidget):
     """Scrollable widget that displays lyrics text with optional sync."""
     seek_requested = pyqtSignal(float)  # seconds to seek to
+    # Song-lyrics options in the right-click menu (not for podcasts/radio/status text):
+    static_toggled = pyqtSignal(bool)   # Static = no timing (live versions)
+    research_requested = pyqtSignal()   # Search for Lyrics (pick from matches)
+    open_folder_requested = pyqtSignal()  # the album's lyrics/ folder
+    reload_requested = pyqtSignal()     # re-read the cache after a manual edit
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -49,9 +54,12 @@ class LyricsWidget(QWidget):
         self._theme = None
         self._font_size = None
         self._line_blocks = []      # block number per synced line / segment
+        self._static = False        # show synced lyrics untimed
+        self.lyrics_text = ''       # raw text of the song lyrics shown
 
         layout = QVBoxLayout()
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
 
         self.view = QTextBrowser()
         self.view.setObjectName('lyrics-text')
@@ -65,7 +73,77 @@ class LyricsWidget(QWidget):
         self.view.document().setDocumentMargin(12)
 
         layout.addWidget(self.view)
+
+        # Song-lyrics options live in the right-click menu (only offered
+        # while song lyrics are showing — see _options_enabled)
+        self._options_enabled = False
+        self.view.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.view.customContextMenuRequested.connect(self._open_context_menu)
         self.setLayout(layout)
+
+    def _set_plain(self, text):
+        """setPlainText with formatting reset first. QTextEdit inserts plain
+        text in the view cursor's current char format, and clicking a lyric
+        line to seek parks that cursor inside the highlighted (accent, bold)
+        line — so the next song's plain lyrics, or 'Fetching lyrics...',
+        came out in the highlight colour."""
+        self.view.clear()
+        self.view.setCurrentCharFormat(QTextCharFormat())
+        self.view.setPlainText(text)
+
+    # ── Options (right-click: Synced / Static, Re-search) ───────────
+
+    def _open_context_menu(self, pos):
+        menu = self.view.createStandardContextMenu(pos)  # Copy / Select All
+        menu.setToolTipsVisible(True)
+        if self._options_enabled:
+            first = menu.actions()[0] if menu.actions() else None
+            if self._synced_lines:
+                static = QAction('Static (no timing)', menu)
+                static.setCheckable(True)
+                static.setChecked(self._static)
+                static.setToolTip('For live versions whose timing doesn\'t '
+                                  'match · remembered per album')
+                static.toggled.connect(self._on_static_chosen)
+                menu.insertAction(first, static)
+            research = QAction('Search for Lyrics...', menu)
+            research.triggered.connect(self.research_requested.emit)
+            menu.insertAction(first, research)
+            folder = QAction('Open Lyrics Folder', menu)
+            folder.triggered.connect(self.open_folder_requested.emit)
+            menu.insertAction(first, folder)
+            reload_ = QAction('Reload Lyrics', menu)
+            reload_.setToolTip('Re-read the lyrics file after editing it')
+            reload_.triggered.connect(self.reload_requested.emit)
+            menu.insertAction(first, reload_)
+            if first is not None:
+                menu.insertSeparator(first)
+        menu.exec_(self.view.viewport().mapToGlobal(pos))
+        menu.deleteLater()
+
+    def _on_static_chosen(self, on):
+        self.set_static(on)
+        self.static_toggled.emit(on)
+
+    def set_static(self, on):
+        """Show synced lyrics as plain, untimed text (no highlight, no
+        auto-scroll) — for live versions whose timing doesn't match."""
+        on = bool(on)
+        if on == self._static:
+            return
+        self._static = on
+        if self._synced_lines:
+            self._current_line = -1
+            self._render_synced()
+            self.view.verticalScrollBar().setValue(0)
+
+    def flash_research_status(self, text, ms=2500):
+        """Brief note near the top of the pane (e.g. 'No lyrics found')."""
+        QToolTip.showText(self.view.mapToGlobal(QPoint(12, 12)), text,
+                          self.view, self.view.rect(), ms)
+
+    def _show_options(self, on):
+        self._options_enabled = on
 
     # ── Colors / theme ──────────────────────────────────────────────
 
@@ -116,16 +194,19 @@ class LyricsWidget(QWidget):
 
     # ── Content setters ─────────────────────────────────────────────
 
-    def set_lyrics(self, text):
-        """Set lyrics text. Detects LRC format automatically."""
+    def set_lyrics(self, text, options=True):
+        """Set song lyrics. Detects LRC format automatically. options=False
+        leaves the lyrics right-click entries out (e.g. 'Fetching lyrics...')."""
         self._current_line = -1
         self._desc_segments = None
         self._full_description = None
+        self.lyrics_text = text if options else ''
         if not text:
             self._synced_lines = None
             self._line_blocks = []
-            self.view.setPlainText('No lyrics found')
+            self._set_plain('No lyrics found')
             self.view.verticalScrollBar().setValue(0)
+            self._show_options(options)
             return
 
         parsed = parse_lrc(text)
@@ -135,11 +216,14 @@ class LyricsWidget(QWidget):
         else:
             self._synced_lines = None
             self._line_blocks = []
-            self.view.setPlainText(text)
+            self._set_plain(text)
         self.view.verticalScrollBar().setValue(0)
+        self._show_options(options)
 
     def set_status_html(self, html):
         """Show one-off status HTML (e.g. radio now-playing)."""
+        self.lyrics_text = ''
+        self._show_options(False)
         self._synced_lines = None
         self._desc_segments = None
         self._current_line = -1
@@ -147,16 +231,20 @@ class LyricsWidget(QWidget):
         self.view.setHtml(html)
 
     def clear(self):
+        self.lyrics_text = ''
+        self._show_options(False)
         self._synced_lines = None
         self._desc_segments = None
         self._current_line = -1
         self._line_blocks = []
-        self.view.setPlainText('No lyrics loaded')
+        self._set_plain('No lyrics loaded')
 
     # ── Position sync ───────────────────────────────────────────────
 
     def update_position(self, seconds):
         """Update the highlighted line/segment from the playback position."""
+        if self._static and self._synced_lines:
+            return
         entries = self._synced_lines or self._desc_segments
         if not entries:
             return
@@ -191,6 +279,19 @@ class LyricsWidget(QWidget):
 
     def _render_synced(self):
         """Full render of synced lyrics — runs on load and theme change only."""
+        if self._static:
+            # Untimed: the same lines as plain text, nothing clickable,
+            # nothing highlighted (update_position is a no-op too)
+            # Explicit fg: setPlainText would inherit the cursor's last
+            # char format — the accent highlight of the synced render
+            _, fg, _ = self._colors()
+            pad = self._line_pad()
+            self._line_blocks = []
+            self.view.setHtml(''.join(
+                f'<p style="margin: {pad}px 0; color: {fg};">'
+                f'{html_mod.escape(t) if t.strip() else " "}</p>'
+                for _, t in self._synced_lines))
+            return
         accent, fg, dim = self._colors()
         pad = self._line_pad()
         parts = []
@@ -270,13 +371,15 @@ class LyricsWidget(QWidget):
     def set_description(self, text):
         """Display text with timestamps (e.g. 12:34, 1:02:30) as clickable
         seek links. Segments between timestamps highlight like synced lyrics."""
+        self.lyrics_text = ''
+        self._show_options(False)
         self._synced_lines = None
         self._desc_segments = None
         self._current_line = -1
         self._line_blocks = []
         self._full_description = text
         if not text:
-            self.view.setPlainText('')
+            self._set_plain('')
             return
 
         ts_pattern = re.compile(r'\b((\d{1,2}):)?(\d{1,2}):(\d{2})\b')

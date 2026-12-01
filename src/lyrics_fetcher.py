@@ -167,3 +167,73 @@ class LyricsFetchThread(QThread):
         except Exception as e:
             print(f'Lyrics fetch error: {e}')
             self.lyrics_ready.emit('', '')
+
+
+def save_lyrics(track, album, synced, plain):
+    """Write a chosen search result into the track's lyrics cache (synced
+    preferred), removing the other kind — .lrc wins over .txt in
+    lyrics_path_for_track, so a stale sibling would shadow the choice.
+    Returns the text saved."""
+    lyrics_dir, base = _lyrics_base(track, album)
+    for ext in ('.lrc', '.txt'):
+        try:
+            (lyrics_dir / f'{base}{ext}').unlink()
+        except OSError:
+            pass
+    text, ext = (synced, '.lrc') if synced else (plain, '.txt')
+    (lyrics_dir / f'{base}{ext}').write_text(text, encoding='utf-8')
+    return text
+
+
+class LyricsSearchThread(QThread):
+    """'Search for Lyrics': every LRCLIB candidate for a track, unfiltered
+    by duration (a live version's length won't match the studio one) but
+    sorted closest-duration first, synced before plain. Emits a list of
+    dicts: artist, title, album, duration, synced, plain."""
+    results_ready = pyqtSignal(object)
+
+    def __init__(self, artist, track_title, duration=0):
+        super().__init__()
+        self.artist = artist or ''
+        self.track_title = track_title or ''
+        self.duration = duration or 0
+
+    def run(self):
+        clean = LyricsFetchThread._clean
+        seen, results = set(), []
+        queries = [
+            {'track_name': clean(self.track_title), 'artist_name': clean(self.artist)},
+            {'q': f'{clean(self.artist)} {clean(self.track_title)}'.strip()},
+            {'q': clean(self.track_title)},
+        ]
+        for params in queries:
+            if not any(params.values()):
+                continue
+            try:
+                found = LyricsFetchThread._fetch(
+                    f'{LRCLIB_SEARCH}?{urllib.parse.urlencode(params)}')
+            except Exception as e:
+                print(f'Lyrics search error: {e}')
+                continue
+            for r in found or []:
+                synced = r.get('syncedLyrics') or ''
+                plain = r.get('plainLyrics') or ''
+                key = (synced or plain).strip()
+                if not key or key in seen:
+                    continue
+                seen.add(key)
+                results.append({
+                    'artist': r.get('artistName') or '',
+                    'title': r.get('trackName') or '',
+                    'album': r.get('albumName') or '',
+                    'duration': r.get('duration') or 0,
+                    'synced': synced, 'plain': plain,
+                })
+            if len(results) >= 10:
+                break   # enough to choose from; skip the looser queries
+
+        def rank(r):
+            off = abs(r['duration'] - self.duration) if self.duration and r['duration'] else 9999
+            return (off, not r['synced'])
+        results.sort(key=rank)
+        self.results_ready.emit(results[:40])

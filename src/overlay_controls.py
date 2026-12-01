@@ -3,8 +3,10 @@
 # main window's stage and in max mode. Built once per host, configured via
 # show_back (max mode: exit) and show_more (stage: the ⋯ menu).
 #
-# Floating over unpredictable art, it sits on a translucent dark scrim
-# (see _panel_qss) with white text/icons; hover backgrounds pick up the
+# Floating over unpredictable art, it sits on a translucent scrim that
+# follows the app theme (see scrim_colors): dark with light text/icons in
+# dark mode, light with dark text/icons in light mode; hover backgrounds
+# pick up the
 # app's accent. Squared-off/boxy rather than pill-shaped — the only round
 # element is the favourite heart, which is also always accent-colored (not
 # just when favourited) so it reads as a distinct, always-reachable action
@@ -36,11 +38,12 @@ HEART_RADIUS = 13
 # the slider looked like it did nothing.
 DEFAULT_OPACITY = 60
 
-# Toggles on the scrim are white when on, grey when off — NOT accent-when-
+# Toggles on the scrim are fg (white/near-black) when on, grey when off — NOT accent-when-
 # on like the app's own toolbar-style controls: the accent is usually
 # extracted from the very album art the scrim floats over, so an accent
 # icon on a translucent scrim over that art all but disappears.
 SCRIM_TOGGLE_OFF = '#8c8c8c'
+SCRIM_TOGGLE_OFF_LIGHT = '#9a9aa2'
 MIN_SCRIM_ALPHA = 45
 MAX_SCRIM_ALPHA = 235
 
@@ -48,6 +51,32 @@ MAX_SCRIM_ALPHA = 235
 def scrim_alpha(opacity):
     opacity = DEFAULT_OPACITY if opacity is None else max(0, min(100, opacity))
     return round(MIN_SCRIM_ALPHA + (MAX_SCRIM_ALPHA - MIN_SCRIM_ALPHA) * opacity / 100)
+
+
+def _is_light(t):
+    c = QColor(t.get('bg', '#000000'))
+    return c.isValid() and c.lightness() > 128
+
+
+def scrim_colors(t):
+    """Scrim palette for the overlay controls, matching the app's
+    dark/light theme. The scrim is the theme's own bg at partial alpha, so
+    the panel reads as a piece of the app floating over the art."""
+    bg = QColor(t.get('bg', '#141414'))
+    rgb = f'{bg.red()}, {bg.green()}, {bg.blue()}'
+    if _is_light(t):
+        return {
+            'rgb': rgb, 'fg': t.get('fg', '#16161a'),
+            'fg_dim': 'rgba(0, 0, 0, 150)', 'track': 'rgba(0, 0, 0, 35)',
+            'off': SCRIM_TOGGLE_OFF_LIGHT, 'border': 'rgba(0, 0, 0, 30)',
+            'shadow': QColor(0, 0, 0, 70), 'light': True,
+        }
+    return {
+        'rgb': rgb, 'fg': 'white',
+        'fg_dim': 'rgba(255, 255, 255, 180)', 'track': 'rgba(255, 255, 255, 40)',
+        'off': SCRIM_TOGGLE_OFF, 'border': 'rgba(255, 255, 255, 30)',
+        'shadow': QColor(0, 0, 0, 130), 'light': False,
+    }
 
 
 def _apply_boxy_shadow(widget):
@@ -108,10 +137,15 @@ def _shared_button_qss(selector_prefix, accent, hover_alpha=90):
 def _panel_qss(t, fs, opacity):
     accent = t.get('accent', theme_mod.DEFAULT_ACCENT)
     alpha = scrim_alpha(opacity)
-    fg = 'white'
-    fg_dim = 'rgba(255, 255, 255, 180)'
-    track_bg = 'rgba(255, 255, 255, 40)'
-    panel_bg = f'rgba(20, 20, 20, {alpha})'
+    c = scrim_colors(t)
+    # A light scrim needs more body than a dark one for dark text to hold
+    # up over busy art
+    if c['light']:
+        alpha = min(MAX_SCRIM_ALPHA, alpha + 40)
+    fg = c['fg']
+    fg_dim = c['fg_dim']
+    track_bg = c['track']
+    panel_bg = f"rgba({c['rgb']}, {alpha})"
     hover_alpha = 90
     return f"""
         #control-panel {{
@@ -303,9 +337,15 @@ class ControlPanel(QWidget):
         self._accent = t.get('accent', theme_mod.DEFAULT_ACCENT)
         if 'overlay_opacity' in t:
             self._opacity = t['overlay_opacity']
+        c = scrim_colors(t)
+        self._icon_fg = self._on_fg = c['fg']
+        self._off_fg = c['off']
+        effect = self.graphicsEffect()
+        if isinstance(effect, QGraphicsDropShadowEffect):
+            effect.setColor(c['shadow'])
         self.setStyleSheet(_panel_qss(
             t, fs or theme_mod.DEFAULT_SIZE, self._opacity))
-        self.volume_popup.set_theme(self._accent, fs or theme_mod.DEFAULT_SIZE)
+        self.volume_popup.set_theme(self._accent, fs or theme_mod.DEFAULT_SIZE, t)
         self._refresh_icons()
         self._apply_title_elide()
 
@@ -437,7 +477,7 @@ def position_control_panel(panel, art_x, art_y, art_w, art_h):
 class VolumePopup(QFrame):
     """The speaker button's popup: mute toggle, slider, percentage. A
     Qt.Popup window, so it closes on any click outside and takes the mouse
-    wheel while open. Always the dark scrim look, like the panel."""
+    wheel while open. Same theme-following scrim look as the panel."""
     volume_changed = pyqtSignal(int)   # 0-100, as the slider moves
     mute_clicked = pyqtSignal()
 
@@ -445,6 +485,8 @@ class VolumePopup(QFrame):
         super().__init__(parent, Qt.Popup | Qt.FramelessWindowHint)
         self.setObjectName('volume-popup')
         self._muted = False
+        self._volume = 1.0
+        self._fg = 'white'
         lay = QHBoxLayout(self)
         lay.setContentsMargins(8, 6, 10, 6)
         lay.setSpacing(6)
@@ -470,14 +512,16 @@ class VolumePopup(QFrame):
         self._syncing = False
         self.set_theme(theme_mod.DEFAULT_ACCENT, theme_mod.DEFAULT_SIZE)
 
-    def set_theme(self, accent, fs):
+    def set_theme(self, accent, fs, t=None):
+        c = scrim_colors(t or theme_mod.DARK)
+        self._fg = c['fg']
         self.setStyleSheet(f"""
             #volume-popup {{
-                background-color: rgba(20, 20, 20, 235);
-                border: 1px solid rgba(255, 255, 255, 30);
+                background-color: rgba({c['rgb']}, 245);
+                border: 1px solid {c['border']};
             }}
             #volume-popup QLabel {{
-                color: white;
+                color: {c['fg']};
                 font-family: {theme_mod.FONT};
                 font-size: {max(fs - 2, 7)}pt;
                 background: transparent;
@@ -485,26 +529,28 @@ class VolumePopup(QFrame):
             {_shared_button_qss('#volume-popup', accent)}
             #volume-popup QSlider::groove:horizontal {{
                 height: 4px;
-                background: rgba(255, 255, 255, 50);
+                background: {c['track']};
             }}
             #volume-popup QSlider::sub-page:horizontal {{
                 background: {accent};
             }}
             #volume-popup QSlider::handle:horizontal {{
-                background: white;
+                background: {c['fg']};
                 width: 10px;
                 margin: -5px 0;
                 border-radius: 0px;
             }}
         """)
+        self.set_state(self._volume, self._muted)
 
     def set_state(self, volume, muted):
         self._muted = muted
+        self._volume = volume
         self._syncing = True
         self.slider.setValue(round(volume * 100))
         self._syncing = False
         self.value_label.setText('Muted' if muted else f'{round(volume * 100)}%')
-        self.mute_btn.setIcon(_icon_for(volume_icon_name(volume, muted), 'white', 17))
+        self.mute_btn.setIcon(_icon_for(volume_icon_name(volume, muted), self._fg, 17))
         self.mute_btn.setToolTip('Unmute' if muted else 'Mute')
 
     def _on_slider(self, value):
@@ -532,21 +578,25 @@ class VolumeOSD(QLabel):
         self.setObjectName('volume-osd')
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.setAlignment(Qt.AlignCenter)
+        self.set_theme(theme_mod.DARK)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(self.SHOW_MS)
+        self._timer.timeout.connect(self.hide)
+        self.hide()
+
+    def set_theme(self, t):
+        c = scrim_colors(t)
         self.setStyleSheet(f"""
             #volume-osd {{
-                background-color: rgba(20, 20, 20, 200);
-                color: white;
+                background-color: rgba({c['rgb']}, {225 if c['light'] else 200});
+                color: {c['fg']};
                 font-family: {theme_mod.FONT};
                 font-weight: bold;
                 padding: 6px 14px;
                 border-radius: {PANEL_RADIUS}px;
             }}
         """)
-        self._timer = QTimer(self)
-        self._timer.setSingleShot(True)
-        self._timer.setInterval(self.SHOW_MS)
-        self._timer.timeout.connect(self.hide)
-        self.hide()
 
     def flash(self, volume, muted, art_rect):
         """Show the value centered near the top of art_rect (parent coords)."""

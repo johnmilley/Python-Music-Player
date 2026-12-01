@@ -164,7 +164,9 @@ class LibraryCache:
         root_path = Path(root)
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
             dirnames.sort()
-            if not any(f.lower().endswith(tuple(AUDIO_TYPES)) for f in filenames):
+            audio = sorted(f for f in filenames
+                           if f.lower().endswith(tuple(AUDIO_TYPES)))
+            if not audio:
                 continue
             rel = Path(dirpath).relative_to(root_path)
             if rel == Path('.'):
@@ -177,6 +179,9 @@ class LibraryCache:
                 'name': rel_id if rel == Path('.') else rel.name,
                 'parent': parent,
                 'art': 'cover.jpg' in filenames,
+                # Audio filenames — the desktop Ctrl+K song search (names
+                # only, no tags: free during the walk). Not sent to phones.
+                'tracks': audio,
             })
         albums.sort(key=lambda a: a['id'].lower())
         return albums
@@ -758,7 +763,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _api_albums(self):
         albums = self.server.cache.albums(self.server.library_root)
-        self._send_json({'albums': albums})
+        self._send_json({'albums': [
+            {k: v for k, v in a.items() if k != 'tracks'} for a in albums]})
 
     def _api_album(self, query):
         rel = (query.get('id') or [''])[0]

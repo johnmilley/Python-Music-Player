@@ -1,5 +1,6 @@
-# MaxView — fullscreen "max mode" page: large album art beside a side column
-# with independently toggleable tracklist/lyrics panes, and the unified
+# MaxView — fullscreen "max mode" page: large album art between a
+# tracklist pane on its LEFT (slides in from the left edge) and a lyrics
+# column on its RIGHT, each independently toggleable, and the unified
 # ControlPanel (title, favourite, progress/time, transport, tracklist/lyrics
 # toggles, back, ⋯ menu) floating over the art on hover — same panel the
 # main window's stage uses.
@@ -12,12 +13,17 @@
 
 from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QToolButton, QApplication)
-from PyQt5.QtCore import Qt, QSize, QEvent, QTimer, pyqtSignal
+from PyQt5.QtCore import (Qt, QSize, QEvent, QTimer, pyqtSignal,
+                          QVariantAnimation, QEasingCurve)
 from PyQt5.QtGui import QIcon
 
 from art_label import AlbumArtLabel
 from player import _render_svg
 import overlay_controls
+from library_pane import PaneClip
+
+# The tracklist pane's slide in from the left edge
+TRACKLIST_ANIM_MS = 200
 
 
 class MaxView(QWidget):
@@ -43,30 +49,37 @@ class MaxView(QWidget):
 
         content = QHBoxLayout()
         content.setContentsMargins(24, 24, 24, 24)
-        content.setSpacing(24)
+        # No layout spacing: the gaps either side of the art belong to the
+        # panes (their own margins), so a pane sliding open from zero
+        # width doesn't pop a 24px gap in at the start
+        content.setSpacing(0)
+
+        # Tracklist pane, LEFT of the art: a reparenting slot for the app's
+        # one true AlbumView, in a PaneClip so it can slide in from the
+        # left edge (its content pinned to the art side, the holder's width
+        # animating — see set_tracklist_visible)
+        self.tracklist_on = False
+        self.tracklist_wrap = QWidget()
+        self.tracklist_slot = QVBoxLayout(self.tracklist_wrap)
+        self.tracklist_slot.setContentsMargins(0, 0, 24, 0)
+        self.tracklist_clip = PaneClip(self.tracklist_wrap, outer='right')
+        self.tracklist_clip.hide()  # off by default each time max mode opens
+        self._tracklist_anim = None
+        content.addWidget(self.tracklist_clip)
 
         self.art = AlbumArtLabel()
         self.art.setMinimumSize(300, 300)
         content.addWidget(self.art, stretch=2)
 
-        # Side column: a tracklist slot and a lyrics slot, each independently
-        # toggleable and each a reparenting slot for the app's one true
-        # AlbumView / LyricsWidget. The whole column hides itself when both
-        # slots are empty of content. The track title lives in the hover
-        # ControlPanel below, not here — same configuration in every mode.
+        # Lyrics column, RIGHT of the art: a reparenting slot for the app's
+        # one true LyricsWidget under the track title.
         self.side_column = QWidget()
         self.side_column.setObjectName('max-lyrics-column')
         col = QVBoxLayout()
-        col.setContentsMargins(0, 0, 0, 0)
+        col.setContentsMargins(24, 0, 0, 0)
         col.setSpacing(8)
 
-        self.tracklist_on = False
         self.lyrics_on = True
-        self.tracklist_wrap = QWidget()
-        self.tracklist_slot = QVBoxLayout(self.tracklist_wrap)
-        self.tracklist_slot.setContentsMargins(0, 0, 0, 0)
-        self.tracklist_wrap.hide()  # off by default each time max mode opens
-        col.addWidget(self.tracklist_wrap, stretch=1)
 
         self.lyrics_wrap = QWidget()
         self.lyrics_slot = QVBoxLayout(self.lyrics_wrap)
@@ -75,6 +88,7 @@ class MaxView(QWidget):
         self.lyrics_title = QLabel()
         self.lyrics_title.setObjectName('max-lyrics-title')
         self.lyrics_title.setWordWrap(True)
+        self.lyrics_title.setAlignment(Qt.AlignHCenter)
         self.lyrics_slot.addWidget(self.lyrics_title)
         col.addWidget(self.lyrics_wrap, stretch=1)
 
@@ -218,6 +232,8 @@ class MaxView(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.close_btn.move(self.width() - self.close_btn.width() - 12, 12)
+        if self._tracklist_anim is None:
+            self.tracklist_clip.setFixedWidth(self._tracklist_width())
         if self.panel.isVisible():
             self._position_controls()
 
@@ -253,16 +269,49 @@ class MaxView(QWidget):
         self._update_side_column()
         self.panel.set_toggle_states(self.tracklist_on, self.lyrics_on)
 
-    def set_tracklist_visible(self, on):
+    def _tracklist_width(self):
+        return max(280, min(480, self.width() // 4))
+
+    def set_tracklist_visible(self, on, animate=True):
+        """Show/hide the tracklist pane left of the art. Animated, it
+        slides in from the left edge (the art makes room as it comes) and
+        back out the same way."""
         self.tracklist_on = on
-        self.tracklist_wrap.setVisible(on)
-        self._update_side_column()
         self.panel.set_toggle_states(self.tracklist_on, self.lyrics_on)
+        clip = self.tracklist_clip
+        if self._tracklist_anim is not None:
+            self._tracklist_anim.stop()  # reverse from where it got to
+            self._tracklist_anim = None
+        full = self._tracklist_width()
+        start = clip.width() if clip.isVisible() else 0
+        end = full if on else 0
+        if not animate or not self.isVisible() or start == end:
+            clip.set_content_width(None)
+            clip.setFixedWidth(full)
+            clip.setVisible(on)
+            return
+        clip.set_content_width(full)
+        clip.setFixedWidth(start)
+        clip.show()
+        anim = QVariantAnimation(self)
+        anim.setStartValue(float(start))
+        anim.setEndValue(float(end))
+        anim.setDuration(TRACKLIST_ANIM_MS)
+        anim.setEasingCurve(QEasingCurve.OutCubic if on else QEasingCurve.InCubic)
+        anim.valueChanged.connect(lambda v: clip.setFixedWidth(round(v)))
+
+        def done():
+            self._tracklist_anim = None
+            clip.set_content_width(None)
+            clip.setFixedWidth(full)
+            clip.setVisible(self.tracklist_on)
+        anim.finished.connect(done)
+        self._tracklist_anim = anim
+        anim.start()
 
     def _update_side_column(self):
-        """Collapse the whole side column when neither pane is showing, so
-        the art gets the full width (mirrors PanelManager's right-column
-        collapse in normal mode). Tracked with explicit flags rather than
-        isVisible(), since a wrap's own visible-flag is unreliable to read
-        back the instant its ancestor (this column) is hidden/shown too."""
-        self.side_column.setVisible(self.tracklist_on or self.lyrics_on)
+        """Collapse the lyrics column when lyrics are off, so the art gets
+        the width. Tracked with an explicit flag rather than isVisible(),
+        which is unreliable to read back the instant an ancestor is
+        hidden/shown."""
+        self.side_column.setVisible(self.lyrics_on)

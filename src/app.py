@@ -18,7 +18,8 @@ from player import Player, _render_svg
 from album_view import AlbumView
 from lyrics_widget import LyricsWidget
 import bg_threads
-from lyrics_fetcher import LyricsFetchThread
+from lyrics_fetcher import LyricsFetchThread, LyricsSearchThread, save_lyrics
+from lyrics_search_dialog import LyricsSearchDialog
 from color_extract import most_readable, text_color_for, ensure_contrast, PaletteExtractThread
 from podcast_view import PodcastView
 from podcast_feed import PodcastFeed, EpisodeDownloadThread, ImageDownloadThread
@@ -30,11 +31,11 @@ from favorites import FavoritesStore
 from favorites_view import FavoritesView
 from playlist import Playlist
 from max_view import MaxView
-from library_pane import LibraryPane, LyricsPane
+from library_pane import LibraryPane, LyricsPane, PaneClip
 from quick_switcher import QuickSwitcher
 from media_server import LibraryCache
 from album import Album, same_listing
-from window_chrome import WindowGrips, PaneDivider
+from window_chrome import WindowGrips, PaneDivider, apply_synced
 from version import __version__
 import play_log
 import theme
@@ -45,7 +46,8 @@ from PyQt5.QtWidgets import (QMainWindow, QApplication, QWidget, QHBoxLayout,
     QVBoxLayout, QLabel, QLineEdit, QListWidgetItem, QSizePolicy, QFileDialog,
     QPushButton, QToolButton, QSlider, QDialogButtonBox, QMessageBox,
     QWidgetAction, QGridLayout, QCheckBox)
-from PyQt5.QtCore import Qt, QEvent, QSettings, QTimer, QUrl, QPoint, pyqtSignal
+from PyQt5.QtCore import (Qt, QEvent, QSettings, QTimer, QUrl, QPoint, pyqtSignal,
+                          QVariantAnimation, QEasingCurve, QRect)
 from PyQt5.QtGui import QColor, QPixmap, QIcon, QKeySequence, QDesktopServices
 
 
@@ -107,6 +109,9 @@ PANE_MIN_W = 200
 # widest — past this a 'side pane' is just a second window
 PANE_HARD_MIN_W = 180
 PANE_MAX_W = 1200
+# The lyrics pane slides out from / gets pulled in behind the art
+# (_animate_panes); the library pane snaps
+PANE_ANIM_MS = 180
 
 
 class App(QMainWindow):
@@ -220,6 +225,7 @@ class App(QMainWindow):
         self.library_pane.mode_clicked.connect(self._set_mode)
         self.library_pane.back_clicked.connect(self._show_library_page)
         self.library_pane.now_playing_clicked.connect(self._show_now_playing)
+        self.library_pane.menu_clicked.connect(self._popup_menu_at_pane_btn)
         self.library_pane.page_changed.connect(self._update_now_playing_link)
         self.folder_view.album_opened.connect(lambda _: self._drill_to_tracks())
 
@@ -231,6 +237,8 @@ class App(QMainWindow):
         # may be hidden/fullscreen) and the left pane's current width, for
         # keeping the art anchored on screen as the window widens
         self._library_on = False
+        # Mode key closed the pane from a tracklist → reopen there
+        self._reopen_tracks = False
         self._lyrics_on = False
         self._left_pane_w = 0
         self._resizing_self = False  # guard for programmatic resizes
@@ -240,12 +248,20 @@ class App(QMainWindow):
         stage_layout = QHBoxLayout(self.stage)
         stage_layout.setContentsMargins(0, 0, 0, 0)
         stage_layout.setSpacing(0)
-        stage_layout.addWidget(self.library_pane, stretch=1)
+        # The panes sit in clipping holders so they can slide in and out
+        # from behind the art (PaneClip / _animate_panes). Layout sizing
+        # and visibility apply to the holders, not to the panes.
+        self.library_clip = PaneClip(self.library_pane, outer='left')
+        self.lyrics_clip = PaneClip(self.lyrics_pane, outer='right')
+        stage_layout.addWidget(self.library_clip, stretch=1)
         stage_layout.addWidget(self.player)
-        stage_layout.addWidget(self.lyrics_pane, stretch=1)
+        stage_layout.addWidget(self.lyrics_clip, stretch=1)
         self._stage_layout = stage_layout
-        self.library_pane.hide()
-        self.lyrics_pane.hide()
+        self.library_clip.hide()
+        self.lyrics_clip.hide()
+        self._pane_anim = None      # lyrics slide (window resizes)
+        self._drawer_anim = None    # library drawer slide (window fixed)
+        self._drawer_then = None
 
         # Side-pane widths (px; None = default, half the art). The panes
         # split the window's non-art width in proportion to these (layout
@@ -265,7 +281,7 @@ class App(QMainWindow):
             div.dragged.connect(lambda x, w=which: self._pane_drag(w, x))
             div.drag_finished.connect(self._pane_drag_end)
             div.reset_requested.connect(lambda w=which: self._reset_pane_width(w))
-        for pane in (self.library_pane, self.lyrics_pane, self.player):
+        for pane in (self.library_clip, self.lyrics_clip, self.player):
             pane.installEventFilter(self)
 
         # Panel buttons that only exist on the stage's own panel
@@ -294,6 +310,8 @@ class App(QMainWindow):
         self.library_cache = LibraryCache()
         self.quick_switcher = QuickSwitcher(self)
         self.quick_switcher.album_chosen.connect(self._open_album_by_id)
+        self.quick_switcher.artist_chosen.connect(self._open_artist_by_id)
+        self.quick_switcher.song_chosen.connect(self._play_song_by_id)
 
         self.settings = QSettings('lp', 'music-player')
         self._episode_positions = self.settings.value('podcast/episode_positions', {}) or {}
@@ -321,10 +339,10 @@ class App(QMainWindow):
         self.change_art_action = QAction('Change Cover Art...', self)
         self.change_art_action.triggered.connect(self._change_album_art)
         self.prefs_menu.addAction(self.change_art_action)
-        self.add_art_action = QAction('Add Album Art...', self)
+        self.add_art_action = QAction('Add Art from Folder...', self)
         self.add_art_action.triggered.connect(self._add_album_art)
         self.prefs_menu.addAction(self.add_art_action)
-        self.find_art_action = QAction('Find More Album Art...', self)
+        self.find_art_action = QAction('Add Art from Web...', self)
         self.find_art_action.triggered.connect(self._find_extra_art)
         self.prefs_menu.addAction(self.find_art_action)
         self.prefs_menu.addSeparator()
@@ -447,6 +465,16 @@ class App(QMainWindow):
 
         self.lyrics_widget.setFocusPolicy(Qt.NoFocus)
         self.lyrics_widget.seek_requested.connect(self._on_lyrics_seek)
+        self.lyrics_widget.static_toggled.connect(self._on_lyrics_static_toggled)
+        self.lyrics_widget.research_requested.connect(self._search_lyrics)
+        self.lyrics_widget.open_folder_requested.connect(self._open_lyrics_folder)
+        self.lyrics_widget.reload_requested.connect(self._reload_lyrics)
+        self._lyrics_search_thread = None
+        # Albums whose lyrics show Static (untimed) — live albums, mostly
+        static = self.settings.value('lyrics/static_albums', []) or []
+        if isinstance(static, str):   # QSettings returns a 1-item list as str
+            static = [static]
+        self._lyrics_static_albums = set(static)
 
         # Focus change tracking for pane highlighting (property-driven)
         for view in (self.folder_view.view, self.album_view.track_list_widget):
@@ -501,6 +529,8 @@ class App(QMainWindow):
         self.setStyleSheet(theme.build_qss(t, self.font_size))
         self.player.set_control_scale(self.font_size)
         self.player.panel.set_theme(t, self.font_size)
+        self.player.volume_osd.set_theme(t)
+        self.quick_switcher.set_header_color(t['fg_dim'])
         self.library_pane.set_icons(
             self._toolbar_icon,
             QIcon(_render_svg('now_playing', t['accent_text'], 28)))
@@ -508,7 +538,6 @@ class App(QMainWindow):
         # Accent heart icons in the tracklist / favourites list follow the
         # accent too
         self.album_view.set_heart_color(accent, t['accent_fg'])
-        self.album_view.set_playing_color(t['accent_text'])
         for div in self._dividers.values():
             div.set_color(accent)
         self.favorites_view.set_heart_color(accent, t['accent_fg'])
@@ -989,7 +1018,7 @@ class App(QMainWindow):
             return
         import shutil
         paths, _ = QFileDialog.getOpenFileNames(
-            self, 'Add Album Art', '', 'Images (*.jpg *.jpeg *.png)')
+            self, 'Add Art from Folder', '', 'Images (*.jpg *.jpeg *.png)')
         if not paths:
             return
         dest_dir = Path(album.path)
@@ -1164,7 +1193,8 @@ class App(QMainWindow):
             ('n',       'Show now playing',    self._show_now_playing),
             ('s',       'Toggle shuffle',      self._toggle_shuffle),
             ('/',       'Search',              self._open_search),
-            ('Ctrl+K',  'Jump to album',       self._open_quick_switcher),
+            ('Ctrl+K',  'Search library',      self._open_quick_switcher),
+            ('o',       'Options menu',        self._popup_main_menu_key),
             ('Shift+M', 'Toggle max mode',    self.toggle_maxplayer),
             ('Shift+T', 'Always on top',      self._toggle_on_top),
             ('Shift+P', 'Pin controls',       self._toggle_controls_pinned),
@@ -1265,46 +1295,214 @@ class App(QMainWindow):
         opens — setGeometry with a compensating x-shift keeps the art
         anchored under the cursor. Maximized windows just reflow.
         """
+        # A library drawer slide in progress: toggling the library again
+        # reverses it from where it is; anything else finishes it first
+        drawer_reverse = False
+        if self._drawer_anim is not None:
+            if (lyrics is None and library is not None
+                    and library != self._library_on):
+                self._drawer_anim.stop()
+                self._drawer_anim = None
+                self._drawer_then = None
+                drawer_reverse = True
+            else:
+                self._finish_drawer()
         # A pane being closed remembers the width it had (a window resize
-        # may have changed it since it was opened or dragged)
-        if library is False and self._library_on:
-            self._remember_pane_width('library')
-        if lyrics is False and self._lyrics_on:
-            self._remember_pane_width('lyrics')
+        # may have changed it since it was opened or dragged) — unless an
+        # open/close animation is mid-way and its width is a partial one
+        if self._pane_anim is None:
+            if library is False and self._library_on:
+                self._remember_pane_width('library')
+            if lyrics is False and self._lyrics_on:
+                self._remember_pane_width('lyrics')
+        else:
+            # Toggled again mid-animation: the new animation starts from
+            # wherever this one got to
+            self._pane_anim.stop()
+            self._pane_anim = None
+        was = (self._library_on, self._lyrics_on)
         if library is not None:
             self._library_on = library
         if lyrics is not None:
             self._lyrics_on = lyrics
-        self.library_pane.setVisible(self._library_on)
-        self.lyrics_pane.setVisible(self._lyrics_on)
         self.player.panel.set_toggle_states(self._library_on, self._lyrics_on)
         left_w = self._pane_width('library') if self._library_on else 0
         right_w = self._pane_width('lyrics') if self._lyrics_on else 0
-        self._apply_pane_sizing()
-        if self._edgeless() or self.is_maxplayer:
-            self._unpin_art_width()
-            self._left_pane_w = left_w
+        # Only the lyrics pane slides. The library pane snaps: it would
+        # have to move the window every frame, and the compositor (KWin)
+        # visibly squeezes/stretches the art while a window both moves and
+        # resizes. The lyrics pane only moves the right edge.
+        if (resize_window and was[1] != self._lyrics_on
+                and was[0] == self._library_on
+                and self.isVisible() and not self._edgeless()
+                and not getattr(self, 'is_maxplayer', False)):
+            self._animate_panes(left_w, right_w)
             return
-        side = self.height() - 2  # inside root_stack's 1px border
-        if not resize_window:
+        def apply(set_geometry=None, drawer_offset=0):
+            for clip in (self.library_clip, self.lyrics_clip):
+                clip.set_content_width(None)
+            self.library_clip.set_content_offset(drawer_offset)
+            self.library_clip.setVisible(self._library_on)
+            self.lyrics_clip.setVisible(self._lyrics_on)
+            self._apply_pane_sizing()
+            if self._edgeless() or self.is_maxplayer:
+                self._unpin_art_width()
+                self._left_pane_w = left_w
+                return
+            side = self.height() - 2  # inside root_stack's 1px border
+            if not resize_window:
+                self._left_pane_w = left_w
+                self._pin_art_width()
+                return
+            dx = left_w - self._left_pane_w
             self._left_pane_w = left_w
+            x = self.x() - dx
+            screen = self.screen()
+            if screen is not None:  # never shift the window off-screen
+                x = max(screen.availableGeometry().left(), x)
+            self._resizing_self = True
             self._pin_art_width()
+            (set_geometry or self.setGeometry)(
+                QRect(x, self.y(), side + left_w + right_w + 2, self.height()))
+            self._resizing_self = False
+
+        if (resize_window and was[0] != self._library_on and self.isVisible()
+                and not self._edgeless()
+                and not getattr(self, 'is_maxplayer', False)):
+            # The library pane is a drawer: its frame snaps (moving the
+            # window's left edge every frame can't be made smooth — KWin
+            # squeezes the art), and its contents slide out from / back
+            # in under the art inside a window that isn't changing size.
+            # The one snap goes through window_chrome.apply_synced, which
+            # holds painting until the window manager has applied it (an
+            # unsynced move+resize flashes on X11).
+            full = self._pane_width('library')
+            lc = self.library_clip
+            if self._library_on:
+                # Fresh open: start tucked under the art. Reversing a
+                # close mid-slide: the frame is still there, carry on.
+                start = (lc.content_offset() if drawer_reverse and lc.isVisible()
+                         else full)
+                apply_synced(self, lambda sg: apply(sg, start), keep_right=True,
+                             then=lambda: self._slide_drawer(0))
+            else:
+                self._slide_drawer(
+                    full, then=lambda: apply_synced(self, apply, keep_right=True))
+        else:
+            apply()
+
+    def _slide_drawer(self, to, then=None):
+        """Slide the library pane's contents to offset `to` inside its
+        (full-width, already placed) holder: 0 = open, the pane width =
+        tucked in under the art. then() runs when the slide completes."""
+        lc = self.library_clip
+        start = lc.content_offset()
+        self._drawer_then = then
+        if start == to:
+            self._drawer_done()
             return
-        dx = left_w - self._left_pane_w
-        self._left_pane_w = left_w
-        x = self.x() - dx
+        anim = QVariantAnimation(self)
+        anim.setStartValue(float(start))
+        anim.setEndValue(float(to))
+        anim.setDuration(PANE_ANIM_MS)
+        # Out: eases to a stop; in: accelerates, like being pulled
+        anim.setEasingCurve(QEasingCurve.OutCubic if to < start else QEasingCurve.InCubic)
+        anim.valueChanged.connect(lambda v: lc.set_content_offset(round(v)))
+        anim.finished.connect(self._drawer_done)
+        self._drawer_anim = anim
+        self._drawer_target = to
+        anim.start()
+
+    def _drawer_done(self):
+        self._drawer_anim = None
+        then, self._drawer_then = self._drawer_then, None
+        if then:
+            then()
+
+    def _finish_drawer(self):
+        """Jump a running drawer slide to its end (and run what follows
+        it) so another pane change starts from a settled state."""
+        anim = self._drawer_anim
+        if anim is None:
+            return
+        anim.stop()
+        self.library_clip.set_content_offset(self._drawer_target)
+        self._drawer_done()
+
+    def _animate_panes(self, left_w, right_w):
+        """Slide the side panes to widths left_w / right_w (0 = closed).
+        Used for the lyrics pane only (the library pane snaps — see
+        _set_side_panes); written for either side.
+
+        The art never moves on screen: each frame the window grows or
+        shrinks on the pane's side. The pane keeps its full width inside
+        its PaneClip, pinned to the window's outer edge, so it slides out
+        from under the art when opening and is pulled in behind it when
+        closing.
+        """
+        lc, rc = self.library_clip, self.lyrics_clip
+        side = self.height() - 2
+        geo = self.geometry()
+        l0 = lc.width() if lc.isVisible() else 0
+        r0 = rc.width() if rc.isVisible() else 0
+        x0 = geo.x()
+        x1 = x0 - (left_w - l0)
         screen = self.screen()
         if screen is not None:  # never shift the window off-screen
-            x = max(screen.availableGeometry().left(), x)
-        self._resizing_self = True
-        self._pin_art_width()
-        self.setGeometry(x, self.y(), side + left_w + right_w + 2, self.height())
-        self._resizing_self = False
+            x1 = max(screen.availableGeometry().left(), x1)
+        self._left_pane_w = left_w
+        # Full-width content for the whole slide (a closing pane keeps the
+        # width it was just remembered at)
+        lc.set_content_width(self._pane_width('library'))
+        rc.set_content_width(self._pane_width('lyrics'))
+        lc.setFixedWidth(l0)
+        rc.setFixedWidth(r0)
+        lc.setVisible(l0 > 0 or left_w > 0)
+        rc.setVisible(r0 > 0 or right_w > 0)
+        self.player.setFixedWidth(max(side, 120))
+        self._place_dividers()
+
+        def frame(t):
+            l = round(l0 + (left_w - l0) * t)
+            r = round(r0 + (right_w - r0) * t)
+            x = round(x0 + (x1 - x0) * t)
+            lc.setFixedWidth(l)
+            rc.setFixedWidth(r)
+            self._resizing_self = True
+            self.setGeometry(x, geo.y(), side + l + r + 2, geo.height())
+            self._resizing_self = False
+
+        def done():
+            self._pane_anim = None
+            for clip in (lc, rc):
+                clip.set_content_width(None)
+            lc.setVisible(self._library_on)
+            rc.setVisible(self._lyrics_on)
+            self._apply_pane_sizing()
+            self._resizing_self = True
+            self._pin_art_width()
+            self.setGeometry(x1, geo.y(), side + left_w + right_w + 2, geo.height())
+            self._resizing_self = False
+            self._place_dividers()
+
+        opening = left_w + right_w > l0 + r0
+        # Opening eases out; closing accelerates in, like being pulled
+        anim = QVariantAnimation(self)
+        anim.setStartValue(0.0)
+        anim.setEndValue(1.0)
+        anim.setDuration(PANE_ANIM_MS)
+        anim.setEasingCurve(QEasingCurve.OutCubic if opening else QEasingCurve.InCubic)
+        anim.valueChanged.connect(frame)
+        anim.finished.connect(done)
+        self._pane_anim = anim
+        anim.start()
 
     # ── Side-pane widths & dividers ─────────────────────────────────
 
     def _pane_widget(self, which):
-        return self.library_pane if which == 'library' else self.lyrics_pane
+        """The pane's layout holder — it carries the pane's width,
+        geometry and visibility on the stage."""
+        return self.library_clip if which == 'library' else self.lyrics_clip
 
     def _default_pane_w(self):
         return max(PANE_MIN_W, (self.height() - 2) // 2)
@@ -1427,7 +1625,7 @@ class App(QMainWindow):
         self._grips.relayout()
         if self.quick_switcher.isVisible():
             self.quick_switcher._reposition()
-        if self.is_maxplayer or self._edgeless():
+        if self.is_maxplayer or self._edgeless() or self._pane_anim is not None:
             return
         if self._library_on or self._lyrics_on:
             self._pin_art_width()
@@ -1511,6 +1709,23 @@ class App(QMainWindow):
     def main_menu_popup(self, global_pos):
         self.main_menu.popup(global_pos)
 
+    def _popup_menu_at_pane_btn(self):
+        btn = self.library_pane.menu_btn
+        self.main_menu.popup(btn.mapToGlobal(QPoint(0, btn.height())))
+
+    def _popup_main_menu_key(self):
+        """'o': pop the ⋯ menu from wherever it's visibly anchored — the
+        library pane's ⋯ button when that pane is open, else the top-left
+        of the art."""
+        if self.main_menu.isVisible():
+            self.main_menu.hide()
+            return
+        if not self.is_maxplayer and self._library_on:
+            self._popup_menu_at_pane_btn()
+            return
+        art = self._max_view.art if self.is_maxplayer else self.player
+        self.main_menu.popup(art.mapToGlobal(QPoint(12, 12)))
+
     def _popup_menu_at_more(self):
         panel = self._max_view.panel if self.is_maxplayer else self.player.panel
         btn = panel.more_btn
@@ -1540,6 +1755,7 @@ class App(QMainWindow):
             Qt.Key_Left: lambda: self.player.step_art(-1),
             Qt.Key_Right: lambda: self.player.step_art(1),
             Qt.Key_Q: self.close,
+            Qt.Key_O: self._popup_main_menu_key,
             Qt.Key_Question: self.show_help,
         }
 
@@ -1588,7 +1804,7 @@ class App(QMainWindow):
         """Intercept Tab/vim keys and suppress click-through on refocus."""
         t = event.type()
         if (t in (QEvent.Resize, QEvent.Move, QEvent.Show, QEvent.Hide)
-                and obj in (self.library_pane, self.lyrics_pane, self.player)):
+                and obj in (self.library_clip, self.lyrics_clip, self.player)):
             self._place_dividers()
         if (t == event.KeyPress and self.is_maxplayer and self._max_view is not None
                 and isinstance(obj, QWidget)
@@ -1858,7 +2074,32 @@ class App(QMainWindow):
         self.quick_switcher.refresh(self.library_cache, root)
         self.quick_switcher.open()
 
-    def _open_album_by_id(self, album_id):
+    def _open_artist_by_id(self, rel):
+        """Ctrl+K artist pick: music mode, library page, the artist's
+        folder selected and expanded in the tree, focus on it."""
+        root = self.settings.value('library_root')
+        if not root:
+            return
+        path = str(Path(root) / rel)
+        if self.is_maxplayer:
+            # Max mode has no folder tree — an artist pick goes back to
+            # the stage to show it
+            self.exit_maxplayer()
+        if self._mode != 'music':
+            self._set_mode('music', reveal=False)
+        self._show_library_page()
+        self._select_music_folder(path)
+        idx = self.folder_view.model.index(path)
+        if idx.isValid():
+            self.folder_view.view.expand(idx)
+        self.folder_view.view.setFocus()
+
+    def _play_song_by_id(self, album_id, filename):
+        """Ctrl+K song pick: open its album (like an album pick) and play
+        that track once the listing lands."""
+        self._open_album_by_id(album_id, select_file=filename, play=True)
+
+    def _open_album_by_id(self, album_id, select_file=None, play=False):
         """Open a quick-switcher pick (relpath under the library root) in
         the library pane's tracklist — switching to music mode if needed,
         and selecting the folder in the tree for when you go back up."""
@@ -1866,10 +2107,13 @@ class App(QMainWindow):
         if not root:
             return
         path = root if album_id == '.' else str(Path(root) / album_id)
+        # An explicit pick beats a startup resume still in flight (it would
+        # otherwise land on this album and load its saved track over ours)
+        self.__dict__.pop('_pending_music_restore', None)
         if self._mode != 'music':
             self._set_mode('music', reveal=False)
         self._select_music_folder(path)
-        self.album_view.load_album_listing(path)
+        self.album_view.load_album_listing(path, select_file=select_file, play=play)
         self._drill_to_tracks()
 
     @staticmethod
@@ -1973,7 +2217,8 @@ class App(QMainWindow):
         ('→  ←', 'Open the selected item · back out (any list)'),
         ('p  ·  <  >', 'Play/pause · previous / next'),
         ('n', 'Back to what\'s playing'),
-        ('Ctrl+K', 'Jump to any album'),
+        ('Ctrl+K', 'Search artists, albums, songs'),
+        ('o', 'Options menu (also ⋯ in the library pane)'),
         ('.  ,  ·  m', 'Volume up / down · mute'),
         ('Shift+P', 'Pin the controls'),
         ('?', 'Every shortcut'),
@@ -2174,13 +2419,17 @@ class App(QMainWindow):
         if not self.player.album or not getattr(self.player.album, 'path', None):
             return
 
+        self.lyrics_widget.set_static(
+            self._lyrics_album_key() in self._lyrics_static_albums)
         # Already tried and failed for this track
         track_key = f'{track.artist}:{track.title}:{track.album}'
         if track_key in self._failed_lyrics:
             self.lyrics_widget.set_lyrics('')
             return
+        self._start_lyrics_fetch(track, track_key)
 
-        self.lyrics_widget.set_lyrics('Fetching lyrics...')
+    def _start_lyrics_fetch(self, track, track_key):
+        self.lyrics_widget.set_lyrics('Fetching lyrics...', options=False)
         # Supersede any in-progress fetch: disconnect its result and retire
         # the thread. Never wait() here — that blocked the UI for up to 2s
         # on every quick track switch, and when the wait timed out the
@@ -2217,6 +2466,111 @@ class App(QMainWindow):
             if current:
                 self._failed_lyrics.add(self._lyrics_track_key)
             self.lyrics_widget.set_lyrics('')
+
+    def _lyrics_album_key(self):
+        album = self.player.album
+        return str(getattr(album, 'path', '') or '')
+
+    def _on_lyrics_static_toggled(self, on):
+        key = self._lyrics_album_key()
+        if not key:
+            return
+        if on:
+            self._lyrics_static_albums.add(key)
+        else:
+            self._lyrics_static_albums.discard(key)
+        self.settings.setValue('lyrics/static_albums',
+                               sorted(self._lyrics_static_albums))
+
+    def _lyrics_target(self):
+        """(track, track_key) for the lyrics right-click actions, or None
+        when what's playing has no song lyrics (podcast, radio, nothing)."""
+        track = self.player.current_track
+        if (track is None or self._playing_mode != 'music'
+                or not self._lyrics_album_key()):
+            return None
+        return track, f'{track.artist}:{track.title}:{track.album}'
+
+    def _search_lyrics(self):
+        """Lyrics pane right-click 'Search for Lyrics...': every LRCLIB
+        candidate (no duration filter — live versions run long). One new
+        match is used straight away; several open a picker."""
+        target = self._lyrics_target()
+        if target is None:
+            return
+        track, track_key = target
+        old = self._lyrics_search_thread
+        if old is not None:
+            try:
+                old.results_ready.disconnect()
+            except TypeError:
+                pass
+            bg_threads.retire(old)
+        self.lyrics_widget.flash_research_status('Searching for lyrics…', 10000)
+        thread = LyricsSearchThread(track.artist, track.title, duration=track.length)
+        thread.results_ready.connect(
+            lambda results, k=track_key: self._on_lyrics_search(k, results))
+        self._lyrics_search_thread = thread
+        thread.start()
+
+    def _on_lyrics_search(self, track_key, results):
+        from PyQt5.QtWidgets import QToolTip
+        QToolTip.hideText()
+        target = self._lyrics_target()
+        if target is None or target[1] != track_key:
+            return   # the track changed while searching
+        track = target[0]
+        current = (self.lyrics_widget.lyrics_text or '').strip()
+        others = [r for r in results
+                  if (r['synced'] or r['plain']).strip() != current]
+        if not others:
+            self.lyrics_widget.flash_research_status(
+                'No other lyrics found' if results else 'No lyrics found')
+            return
+        if len(others) == 1:
+            choice = others[0]
+        else:
+            dlg = LyricsSearchDialog(others, track, self.effective_theme,
+                                     self.font_size, self)
+            if dlg.exec_() != dlg.Accepted:
+                return
+            choice = dlg.chosen()
+            # The picker is modal but playback isn't — re-check the track
+            target = self._lyrics_target()
+            if choice is None or target is None or target[1] != track_key:
+                return
+        try:
+            text = save_lyrics(track, self.player.album,
+                               choice['synced'], choice['plain'])
+        except OSError as e:
+            QMessageBox.warning(self, 'Lyrics', f'Could not save lyrics:\n{e}')
+            return
+        self._failed_lyrics.discard(track_key)
+        self.lyrics_widget.set_lyrics(text)
+
+    def _open_lyrics_folder(self):
+        """Lyrics right-click 'Open Lyrics Folder': the album's lyrics/
+        folder in the file manager, for editing or dropping in files
+        (then 'Reload Lyrics')."""
+        key = self._lyrics_album_key()
+        if not key:
+            return
+        folder = Path(key) / 'lyrics'
+        try:
+            folder.mkdir(exist_ok=True)
+        except OSError:
+            folder = Path(key)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+    def _reload_lyrics(self):
+        """Re-read the cached lyrics file (after a manual edit); fetches
+        again if it was deleted."""
+        target = self._lyrics_target()
+        if target is None:
+            return
+        self._failed_lyrics.discard(target[1])
+        self._lyrics_track_key = target[1]
+        self._start_lyrics_fetch(*target)
 
     def _update_lyrics_position(self):
         """Feed current playback position to lyrics widget for sync."""
@@ -2314,8 +2668,11 @@ class App(QMainWindow):
             {theme.minimal_scrollbar_qss(t)}
         """)
         self.lyrics_widget.set_theme(t, fs)
+        # The borrowed tracklist grows to the same size as the lyrics
+        self.album_view.setStyleSheet(theme.track_list_qss(t, fs))
         self._max_view.set_close_icon_color(t['fg_dim'])
         self._max_view.panel.set_theme(t, self.font_size)
+        self._max_view.volume_osd.set_theme(t)
 
     def exit_maxplayer(self):
         if not self.is_maxplayer:
@@ -2326,11 +2683,12 @@ class App(QMainWindow):
         self.library_pane.tracks_slot.addWidget(self.album_view)
         self.lyrics_pane.slot.addWidget(self.lyrics_widget)
         self.lyrics_widget.setStyleSheet('')  # drop the max-mode font bump
+        self.album_view.setStyleSheet('')
         self.album_view.setVisible(True)
         self.lyrics_widget.setVisible(True)
         # Reset the side panes for the next entry: lyrics on, tracklist off
         self._max_view.set_lyrics_visible(True)
-        self._max_view.set_tracklist_visible(False)
+        self._max_view.set_tracklist_visible(False, animate=False)
 
         self.root_stack.setCurrentWidget(self.stage)
 
@@ -2375,18 +2733,23 @@ class App(QMainWindow):
         favourites (the mode tabs, or 1/2/3/4).
 
         Picking the mode that's already active toggles the library pane
-        instead: closed → open on the library page; open on the tracks
-        page → back up to the library; open on the library → close.
+        instead: open (either page) → close, remembering the page; closed
+        → reopen on that page (an album left open comes back open).
+        Going back up from a tracklist is h / ← / ‹.
         reveal=False (startup restore) switches without opening the pane.
         """
         if mode == self._mode:
             self.library_pane.set_mode(mode)  # undo the tab's own toggle
-            if self._library_on and not self.library_pane.on_tracks_page():
+            if self._library_on:
+                self._reopen_tracks = self.library_pane.on_tracks_page()
                 self._set_side_panes(library=False)
                 self.player.setFocus()
+            elif self._reopen_tracks and self.album_view.album is not None:
+                self._drill_to_tracks()
             else:
                 self._show_library_page()
             return
+        self._reopen_tracks = False
         self._save_music_position()
         self._save_podcast_position()
         if self._mode == 'music':
@@ -3114,6 +3477,16 @@ def main():
     # Start native media key backend BEFORE QApplication
     # (Qt auto-connects to D-Bus and would intercept our messages)
     media_signals, media_backend = start_native_backend()
+
+    # Linux Wayland: run through XWayland. Opening the library pane widens
+    # the window to the LEFT so the art stays put, which means the app
+    # has to move its own window, and native Wayland doesn't let clients
+    # do that (the window grew rightward and the art jumped). Set
+    # QT_QPA_PLATFORM yourself to override.
+    if (sys.platform.startswith('linux')
+            and os.environ.get('XDG_SESSION_TYPE') == 'wayland'
+            and 'QT_QPA_PLATFORM' not in os.environ):
+        os.environ['QT_QPA_PLATFORM'] = 'xcb'
 
     # HiDPI scaling — must be set before QApplication is created
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)

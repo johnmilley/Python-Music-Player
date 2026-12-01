@@ -1,6 +1,9 @@
-# QuickSwitcher — Ctrl+K: a search box floating over the window that lists
-# every album in the library; type a few letters of the artist and/or album
-# ("big pi"), Enter opens it in the library pane's tracklist.
+# QuickSwitcher — Ctrl+K: a search box floating over the window that
+# searches the library — Artists, Albums and Songs sections; type a few
+# letters of any of them ("big pi", "numb"). Enter on an album opens it in
+# the library pane's tracklist; on an artist, selects their folder in the
+# tree; on a song, opens its album and plays it. Song names are audio
+# filenames (track-number prefix stripped) — no tag parsing.
 #
 # The album list comes from media_server.LibraryCache — the same
 # stale-while-revalidate folder walk the phone client uses (a folder is an
@@ -11,6 +14,8 @@
 
 from PyQt5.QtWidgets import QFrame, QVBoxLayout, QLineEdit, QListWidget, QListWidgetItem
 from PyQt5.QtCore import Qt, QThread, QEvent, pyqtSignal
+from PyQt5.QtGui import QColor
+import re
 
 import bg_threads
 
@@ -45,14 +50,48 @@ def _score(query_words, haystack, words):
     return score
 
 
+def _words(text):
+    for ch in '/-_.()[],':
+        text = text.replace(ch, ' ')
+    return text.split()
+
+
+_TRACK_PREFIX = re.compile(r'^\s*(\d{1,3}[\s.\-_]+)+(-\s*)?')
+
+
+def _song_title(filename):
+    """'03 - Comfortably Numb.flac' → 'Comfortably Numb' (filenames only —
+    tags would mean parsing every file)."""
+    stem = filename.rsplit('.', 1)[0]
+    return _TRACK_PREFIX.sub('', stem).strip() or stem
+
+
+class _Entry:
+    __slots__ = ('kind', 'display', 'haystack', 'words', 'key', 'title_words')
+
+    def __init__(self, kind, display, haystack, key, title_words=None):
+        self.kind = kind            # 'artist' | 'album' | 'song'
+        self.display = display
+        self.haystack = haystack
+        self.words = _words(haystack)
+        self.key = key              # artist relpath | album id | (album id, file)
+        self.title_words = title_words
+
+
+# Section order and how many rows each gets while a query is typed
+SECTIONS = (('artist', 'Artists', 8), ('album', 'Albums', 40), ('song', 'Songs', 60))
+
+
 class QuickSwitcher(QFrame):
-    album_chosen = pyqtSignal(str)  # album id (POSIX relpath under the root)
+    album_chosen = pyqtSignal(str)        # album id (POSIX relpath under the root)
+    artist_chosen = pyqtSignal(str)       # artist folder relpath
+    song_chosen = pyqtSignal(str, str)    # album id, audio filename
 
     def __init__(self, parent):
         super().__init__(parent)
         self.setObjectName('quick-switcher')
         self.setAttribute(Qt.WA_StyledBackground, True)
-        self._entries = []   # (display, haystack, words, id)
+        self._entries = {'artist': [], 'album': [], 'song': []}
         self._loaded = False
         self._thread = None
 
@@ -61,7 +100,7 @@ class QuickSwitcher(QFrame):
         lay.setSpacing(6)
         self.input = QLineEdit()
         self.input.setObjectName('quick-switcher-input')
-        self.input.setPlaceholderText('Jump to album…')
+        self.input.setPlaceholderText('Search artists, albums, songs…')
         self.input.textChanged.connect(self._refilter)
         self.input.installEventFilter(self)
         lay.addWidget(self.input)
@@ -71,7 +110,11 @@ class QuickSwitcher(QFrame):
         self.list.setFocusPolicy(Qt.NoFocus)  # typing always stays in the box
         self.list.itemClicked.connect(self._choose)
         lay.addWidget(self.list, stretch=1)
+        self._header_color = None
         self.hide()
+
+    def set_header_color(self, color):
+        self._header_color = QColor(color)
 
     # ── Data ────────────────────────────────────────────────────────
 
@@ -90,15 +133,29 @@ class QuickSwitcher(QFrame):
 
     def set_albums(self, albums):
         """Album dicts from LibraryCache: 'name' (folder), 'parent' (path
-        of the folder above — usually the artist), 'id'."""
-        entries = []
+        of the folder above — usually the artist), 'id', 'tracks' (audio
+        filenames). Artists are the distinct parent folders."""
+        artists, album_entries, songs = {}, [], []
         for a in albums:
-            parent = a['parent'].rsplit('/', 1)[-1]
-            display = f"{a['name']}  —  {parent}" if parent else a['name']
-            haystack = f"{a['parent']} {a['name']}".lower()
-            words = haystack.replace('/', ' ').replace('-', ' ').replace('_', ' ').split()
-            entries.append((display, haystack, words, a['id']))
-        self._entries = entries
+            parent = a['parent']
+            artist = parent.rsplit('/', 1)[-1]
+            if parent and parent not in artists:
+                artists[parent] = _Entry('artist', artist, parent.lower(), parent)
+            display = f"{a['name']}  —  {artist}" if artist else a['name']
+            album_entries.append(_Entry(
+                'album', display, f"{parent} {a['name']}".lower(), a['id']))
+            where = f"{artist} · {a['name']}" if artist else a['name']
+            for f in a.get('tracks', ()):
+                title = _song_title(f)
+                songs.append(_Entry(
+                    'song', f'{title}  —  {where}',
+                    f"{parent} {a['name']} {title}".lower(), (a['id'], f),
+                    title_words=_words(title.lower())))
+        self._entries = {
+            'artist': sorted(artists.values(), key=lambda e: e.display.lower()),
+            'album': album_entries,
+            'song': songs,
+        }
         self._loaded = True
         if self.isVisible():
             self._refilter(self.input.text())
@@ -136,38 +193,88 @@ class QuickSwitcher(QFrame):
             return
         query = text.lower().split()
         if not query:
-            matches = self._entries[:MAX_ROWS]
-        else:
+            # Nothing typed: just the albums, as before
+            self._add_rows([('album', None, self._entries['album'][:MAX_ROWS])])
+            return
+        sections = []
+        for kind, label, cap in SECTIONS:
             scored = []
-            for entry in self._entries:
-                s = _score(query, entry[1], entry[2])
-                if s is not None:
-                    scored.append((-s, entry[0].lower(), entry))
-            scored.sort()
-            matches = [e for _, _, e in scored[:MAX_ROWS]]
-        if not matches:
-            self.list.addItem('No matching albums')
+            for entry in self._entries[kind]:
+                sc = _score(query, entry.haystack, entry.words)
+                if sc is None:
+                    continue
+                if entry.title_words is not None:
+                    # Songs: hits in the title itself rank first (a query
+                    # naming the artist alone would match all their songs)
+                    sc += sum(2 for q in query
+                              if any(w.startswith(q) for w in entry.title_words))
+                scored.append((-sc, entry.display.lower(), entry))
+            if scored:
+                scored.sort(key=lambda x: (x[0], x[1]))
+                sections.append((kind, label, [e for _, _, e in scored[:cap]]))
+        if not sections:
+            self.list.addItem('No matches')
             self._reposition()
             return
-        for display, _, _, album_id in matches:
-            item = QListWidgetItem(display)
-            item.setData(Qt.UserRole, album_id)
-            self.list.addItem(item)
-        self.list.setCurrentRow(0)
+        self._add_rows(sections)
+
+    def _add_rows(self, sections):
+        for kind, label, entries in sections:
+            if label:
+                head = QListWidgetItem(label.upper())
+                head.setFlags(Qt.NoItemFlags)
+                font = head.font()
+                font.setBold(True)
+                font.setPointSizeF(max(font.pointSizeF() - 1, 7))
+                head.setFont(font)
+                if self._header_color is not None:
+                    head.setForeground(self._header_color)
+                self.list.addItem(head)
+            for entry in entries:
+                item = QListWidgetItem(entry.display)
+                item.setData(Qt.UserRole, (entry.kind, entry.key))
+                self.list.addItem(item)
+        self._move_to_first()
         self._reposition()
+
+    def _selectable(self, row):
+        item = self.list.item(row)
+        return item is not None and item.data(Qt.UserRole) is not None
+
+    def _move_to_first(self):
+        for row in range(self.list.count()):
+            if self._selectable(row):
+                self.list.setCurrentRow(row)
+                return
 
     def _choose(self, item=None):
         item = item or self.list.currentItem()
-        album_id = item.data(Qt.UserRole) if item else None
-        if album_id is None:
+        data = item.data(Qt.UserRole) if item else None
+        if data is None:
             return
+        kind, key = data
         self.hide()
-        self.album_chosen.emit(album_id)
+        if kind == 'artist':
+            self.artist_chosen.emit(key)
+        elif kind == 'song':
+            self.song_chosen.emit(key[0], key[1])
+        else:
+            self.album_chosen.emit(key)
 
     def _move(self, delta):
-        row = self.list.currentRow() + delta
-        if 0 <= row < self.list.count():
-            self.list.setCurrentRow(row)
+        """Move the selection, skipping section headers."""
+        row = self.list.currentRow()
+        step = 1 if delta > 0 else -1
+        target = row
+        remaining = abs(delta)
+        r = row
+        while remaining and 0 <= r + step < self.list.count():
+            r += step
+            if self._selectable(r):
+                target = r
+                remaining -= 1
+        if target != row:
+            self.list.setCurrentRow(target)
 
     def eventFilter(self, obj, event):
         if obj is self.input and event.type() == QEvent.KeyPress:

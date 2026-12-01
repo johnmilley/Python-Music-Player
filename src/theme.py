@@ -489,8 +489,9 @@ def build_qss(t, fs=None):
             background: transparent;
             font-family: {FONT};
             font-weight: bold;
-            font-size: {fs_c + 3}pt;
-            padding: 4px 4px 2px 0;
+            /* at least 1.5x max mode's lyrics size (font size + 8) */
+            font-size: {-(-(fs_c + 8) * 3 // 2)}pt;
+            padding: 4px 0 6px 0;
         }}
         #max-close-btn {{
             background: transparent;

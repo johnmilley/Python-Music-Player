@@ -360,7 +360,7 @@ class ArtworkFinderDialog(QDialog):
         # search aren't lost when a later search replaces the result rows
         self._selected = {}
 
-        self.setWindowTitle('Find More Album Art' if extra
+        self.setWindowTitle('Add Art from Web' if extra
                             else 'Find Album Artwork')
         self.setMinimumSize(500, 400)
         self.resize(550, 500)

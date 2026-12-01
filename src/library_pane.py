@@ -37,6 +37,7 @@ class LibraryPane(QWidget):
     mode_clicked = pyqtSignal(str)
     back_clicked = pyqtSignal()
     now_playing_clicked = pyqtSignal()
+    menu_clicked = pyqtSignal()   # the always-visible ⋯ (options) button
     page_changed = pyqtSignal()  # library ⇄ tracks (App re-checks 'Now playing')
 
     def __init__(self, library_stack, parent=None):
@@ -87,6 +88,18 @@ class LibraryPane(QWidget):
         self.now_playing_btn.clicked.connect(self.now_playing_clicked.emit)
         self.now_playing_btn.hide()
         tabs.addWidget(self.now_playing_btn)
+        # ⋯ options menu — same menu as the control panel's ⋯ / right-click
+        # on the art / 'o', but always on screen while the pane is open
+        self.menu_btn = QToolButton()
+        self.menu_btn.setObjectName('mode-tab')
+        self.menu_btn.setToolTip('Options (o)')
+        self.menu_btn.setFocusPolicy(Qt.NoFocus)
+        self.menu_btn.setCursor(Qt.PointingHandCursor)
+        self.menu_btn.setIconSize(QSize(18, 18))
+        self.menu_btn.setFixedHeight(26)
+        self.menu_btn._icon_name = 'more_horiz'
+        self.menu_btn.clicked.connect(self.menu_clicked.emit)
+        tabs.addWidget(self.menu_btn)
         lay.addLayout(tabs)
 
         # Nav row: back arrow (tracks page only) + page title
@@ -160,6 +173,7 @@ class LibraryPane(QWidget):
         it doesn't (the tooltip always names what's playing)."""
         btn = self.now_playing_btn
         tabs_w = sum(b.sizeHint().width() + 2 for b in self.mode_buttons.values()) + 16
+        tabs_w += self.menu_btn.sizeHint().width() + 2
         btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         if tabs_w + btn.sizeHint().width() > self.width():
             btn.setToolButtonStyle(Qt.ToolButtonIconOnly)
@@ -175,6 +189,7 @@ class LibraryPane(QWidget):
         now_playing_icon is the link's accent-text equalizer icon."""
         for btn in self.mode_buttons.values():
             btn.setIcon(make_icon(btn._icon_name))
+        self.menu_btn.setIcon(make_icon(self.menu_btn._icon_name))
         if now_playing_icon is not None:
             self.now_playing_btn.setIcon(now_playing_icon)
         self._fit_now_playing()
@@ -201,3 +216,51 @@ class LyricsPane(QWidget):
 
     def set_title(self, text):
         self.title.setText(text or '')
+
+
+class PaneClip(QWidget):
+    """Clipping holder for a side pane, so the pane can slide in from (or
+    get pulled in behind) the album art.
+
+    The stage layout sizes this holder, not the pane. Normally the pane
+    fills it. While App animates a pane open or closed, the holder's width
+    changes every frame but the pane keeps its full width
+    (`set_content_width`), pinned to its OUTER edge: the left pane's left
+    edge, the lyrics pane's right edge. The window grows or shrinks by the
+    same amount on that outer side, so the pane's content moves with the
+    window edge and its inner part is clipped at the art, like it is
+    sliding out from under the cover.
+    """
+
+    def __init__(self, pane, outer='left', parent=None):
+        super().__init__(parent)
+        self.pane = pane
+        self.outer = outer
+        self._content_w = None  # None = fill the holder
+        self._offset = 0        # extra x shift (the library drawer slide)
+        pane.setParent(self)
+        pane.show()
+
+    def set_content_width(self, w):
+        self._content_w = w
+        self._place()
+
+    def set_content_offset(self, dx):
+        """Shift the pane right by dx px inside the holder: with the
+        holder at full width, dx = width tucks the whole pane in under the
+        art (App's library drawer slide)."""
+        self._offset = dx
+        self._place()
+
+    def content_offset(self):
+        return self._offset
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._place()
+
+    def _place(self):
+        w = self.width()
+        cw = self._content_w or w
+        x = (0 if self.outer == 'left' else w - cw) + self._offset
+        self.pane.setGeometry(x, 0, cw, self.height())

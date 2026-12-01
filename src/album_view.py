@@ -47,51 +47,15 @@ PLAYING_ROLE = Qt.UserRole + 1
 
 
 class TrackDelegate(QStyledItemDelegate):
-    """Draws the playing row bold with an accent equalizer marker at its
-    right edge, so 'what's playing' never depends on the selection
-    highlight (row 0 of a merely browsed album is selected too).
+    """Draws the playing row in bold, so 'what's playing' never depends on
+    the selection highlight (row 0 of a merely browsed album is selected
+    too). No marker icon — bold text plus the cursor tint when you jump
+    there ('Now playing' / `n`) is enough."""
 
-    The playing row paints in two passes: the row background (hover /
-    selection) across the full width, then icon + bold text in a rect
-    narrowed by MARKER_W so wrapped or elided text never runs under the
-    marker. Every other row paints normally."""
-
-    MARKER_W = 22
-    MARKER_SIZE = 12
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.marker = QIcon()
-
-    def _is_playing(self, index):
-        return bool(index.data(PLAYING_ROLE))
-
-    def paint(self, painter, option, index):
-        if not self._is_playing(index):
-            super().paint(painter, option, index)
-            return
-        widget = option.widget
-        style = widget.style() if widget else QApplication.style()
-        bg = QStyleOptionViewItem(option)
-        self.initStyleOption(bg, index)
-        bg.text = ''
-        bg.icon = QIcon()
-        bg.features &= ~QStyleOptionViewItem.HasDecoration
-        style.drawControl(QStyle.CE_ItemViewItem, bg, painter, widget)
-
-        fg = QStyleOptionViewItem(option)
-        self.initStyleOption(fg, index)
-        fg.rect = fg.rect.adjusted(0, 0, -self.MARKER_W, 0)
-        # Background is already down — this pass must only add icon + text
-        fg.state &= ~(QStyle.State_Selected | QStyle.State_MouseOver
-                      | QStyle.State_HasFocus)
-        fg.font.setBold(True)
-        style.drawControl(QStyle.CE_ItemViewItem, fg, painter, widget)
-
-        r = option.rect
-        s = self.MARKER_SIZE
-        self.marker.paint(painter, QRect(r.right() - self.MARKER_W + (self.MARKER_W - s) // 2,
-                                         r.center().y() - s // 2, s, s))
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        if index.data(PLAYING_ROLE):
+            option.font.setBold(True)
 
 
 class AlbumView(QWidget):
@@ -157,7 +121,7 @@ class AlbumView(QWidget):
                 self.track_list_widget.scrollToItem(item)
                 break
 
-    def load_album_listing(self, directory_path):
+    def load_album_listing(self, directory_path, select_file=None, play=False):
         """Load album metadata in background, then populate the track list.
 
         Rapid album switching starts a new load while the previous one is
@@ -166,6 +130,9 @@ class AlbumView(QWidget):
         retired, never waited on and never dropped while running."""
         self.track_list_widget.clear()
         self.track_list_widget.addItem("Loading...")
+        # Ctrl+K song pick: which file to select (and whether to play it)
+        # once this load lands
+        self._pending_pick = (select_file, play)
         old = getattr(self, '_load_thread', None)
         if old is not None:
             try:
@@ -232,12 +199,6 @@ class AlbumView(QWidget):
         if 0 <= row < lst.count():
             lst.item(row).setData(PLAYING_ROLE, True)
 
-    def set_playing_color(self, color):
-        """Accent changed — re-tint the playing-row equalizer marker."""
-        from player import _render_svg
-        self.track_delegate.marker = QIcon(_render_svg('now_playing', color, 24))
-        self.track_list_widget.viewport().update()
-
     def set_heart_color(self, color, selected_color=None):
         """Accent changed — re-tint the heart icons on favourited rows.
         selected_color (accent_fg) rims the heart on selected rows so it
@@ -295,6 +256,18 @@ class AlbumView(QWidget):
             # a visible "you are here" (playing-track highlight, if this
             # album is the one playing, is set by Player right after)
             self.track_list_widget.setCurrentRow(0)
+            pick, play = getattr(self, '_pending_pick', (None, False))
+            self._pending_pick = (None, False)
+            pick_row = -1
+            if pick:
+                for i, track in enumerate(album.tracklist):
+                    if Path(getattr(track, 'path', '') or '').name == pick:
+                        pick_row = i
+                        break
+            if pick_row >= 0:
+                self.track_list_widget.setCurrentRow(pick_row)
+                self.track_list_widget.scrollToItem(
+                    self.track_list_widget.item(pick_row))
             # Browsing never touches what's playing. Only with nothing
             # loaded yet does the browsed album preview its art.
             if self.player and self.player.current_track is None:
@@ -302,6 +275,10 @@ class AlbumView(QWidget):
                 self.player.load_album_art(self.album)
             if self.album.title and self.album.artist:
                 self.album_changed.emit(f"{self.album.artist}    {self.album.title}")
+            if pick_row >= 0 and play:
+                # Same path as clicking the row / Enter
+                self.track_list_widget.itemClicked.emit(
+                    self.track_list_widget.item(pick_row))
         else:
             self.track_list_widget.addItem("No music files found.")
 
