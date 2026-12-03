@@ -7,8 +7,9 @@ from pathlib import Path
 
 # pyqt5
 from PyQt5.QtWidgets import (
-    QApplication, QWidget, QVBoxLayout, QListWidgetItem, QMenu,
-    QStyledItemDelegate, QStyleOptionViewItem, QStyle
+    QApplication, QWidget, QVBoxLayout, QHBoxLayout, QListWidgetItem, QMenu,
+    QStyledItemDelegate, QStyleOptionViewItem, QStyle, QFrame, QLabel,
+    QPushButton
 )
 from PyQt5.QtCore import Qt, QUrl, pyqtSignal, QThread, QRect
 from PyQt5.QtGui import QDesktopServices, QIcon, QPainter
@@ -61,6 +62,7 @@ class TrackDelegate(QStyledItemDelegate):
 class AlbumView(QWidget):
     album_changed = pyqtSignal(str)
     favorites_changed = pyqtSignal()  # a favourite/playlist mutation happened
+    split_requested = pyqtSignal(object)  # Album with cue images → App splits
 
     def __init__(self, player=None):
         super().__init__()
@@ -102,7 +104,28 @@ class AlbumView(QWidget):
         self.track_list_widget.set_search_bar(self.search_bar)
         self.search_bar.textChanged.connect(self._on_search)
 
+        # Shown above a cue-sheet image rip (one big file listed as its cue
+        # tracks): offers to split it into real per-track files
+        self.cue_bar = QFrame()
+        self.cue_bar.setObjectName('cue-bar')
+        bar = QHBoxLayout(self.cue_bar)
+        bar.setContentsMargins(8, 5, 5, 5)
+        self.cue_bar_label = QLabel()
+        self.cue_bar_label.setObjectName('cue-bar-label')
+        self.cue_bar_label.setWordWrap(True)
+        split_btn = QPushButton('Split into Tracks…')
+        split_btn.setObjectName('cue-bar-btn')
+        split_btn.setCursor(Qt.PointingHandCursor)
+        split_btn.setFocusPolicy(Qt.NoFocus)
+        split_btn.clicked.connect(
+            lambda: self.album is not None
+            and self.split_requested.emit(self.album))
+        bar.addWidget(self.cue_bar_label, 1)
+        bar.addWidget(split_btn)
+        self.cue_bar.hide()
+
         layout_main.addWidget(self.search_bar)
+        layout_main.addWidget(self.cue_bar)
         layout_main.addWidget(self.track_list_widget)
 
         self.setLayout(layout_main)
@@ -130,6 +153,7 @@ class AlbumView(QWidget):
         retired, never waited on and never dropped while running."""
         self.track_list_widget.clear()
         self.track_list_widget.addItem("Loading...")
+        self.cue_bar.hide()
         # Ctrl+K song pick: which file to select (and whether to play it)
         # once this load lands
         self._pending_pick = (select_file, play)
@@ -183,9 +207,21 @@ class AlbumView(QWidget):
 
     def listing_changed(self):
         """The rows were rebuilt — let App re-mark the playing row."""
+        self._update_cue_bar()
         self._playing_row = -1
         if self.on_listing_changed:
             self.on_listing_changed()
+
+    def _update_cue_bar(self):
+        images = getattr(self.album, 'cue_images', None) or []
+        if not images or getattr(self.album, 'is_playlist', False):
+            self.cue_bar.hide()
+            return
+        n = len(images)
+        self.cue_bar_label.setText(
+            'This album is one file with a cue sheet.' if n == 1 else
+            f'This album is {n} files with cue sheets.')
+        self.cue_bar.show()
 
     def set_playing_row(self, row):
         """Mark the row that's actually playing (-1: none listed here)."""
@@ -287,6 +323,7 @@ class AlbumView(QWidget):
         same list, but labels carry the artist since tracks span albums."""
         self.track_list_widget.clear()
         self.album = playlist
+        self.cue_bar.hide()
         if not playlist.tracklist:
             self.track_list_widget.addItem('No songs here yet.')
             return

@@ -11,8 +11,59 @@ from track import Track
 # mutagen
 import mutagen
 
+from audio_formats import MUSIC_EXTS, is_music, make_cue_path
+from cue import find_images
+
 IMAGE_EXTS = ('.jpg', '.jpeg', '.png')
-MUSIC_EXTS = ('.flac', '.mp3', '.m4a')
+
+
+# Tag names per family, most common first (mutagen's "easy" interfaces
+# normalise MP3/MP4 to the Vorbis-comment names; ASF/WMA and APEv2
+# (APE, WavPack) keep their own spellings, and DSD's ID3 tags aren't
+# covered by easy mode, hence the raw ID3 frame ids)
+_TAG_KEYS = {
+    'title': ('title', 'Title', 'TIT2'),
+    'artist': ('artist', 'Artist', 'Author', 'TPE1', 'WM/AlbumArtist',
+               'albumartist', 'Album Artist', 'TPE2'),
+    'album': ('album', 'Album', 'WM/AlbumTitle', 'TALB'),
+    'year': ('date', 'Year', 'year', 'WM/Year', 'TDRC', 'originaldate'),
+    'tracknumber': ('tracknumber', 'Track', 'track', 'WM/TrackNumber',
+                    'TRCK'),
+}
+
+
+def read_tags(path):
+    """{title, artist, album, year, tracknumber, length} for any format
+    in MUSIC_EXTS ('' for missing tags), or None if mutagen can't read the
+    file at all. Track numbers like '3/12' come back as '3'."""
+    try:
+        f = mutagen.File(path, easy=True)
+    except Exception:
+        return None
+    if f is None:          # NB: a FileType with no tags is falsy — test None
+        return None
+    info = getattr(f, 'info', None)
+    out = {'length': float(getattr(info, 'length', 0) or 0)}
+    tags = f.tags
+    for field, keys in _TAG_KEYS.items():
+        value = ''
+        if tags is not None:
+            for k in keys:
+                try:
+                    v = tags.get(k)
+                except Exception:
+                    v = None
+                if v is None:
+                    continue
+                if isinstance(v, (list, tuple)):
+                    v = v[0] if v else ''
+                value = str(v).strip()
+                if value:
+                    break
+        out[field] = value
+    tn = out['tracknumber']
+    out['tracknumber'] = tn.split('/')[0].strip() if tn else ''
+    return out
 
 
 def same_listing(a, b):
@@ -28,6 +79,7 @@ def same_listing(a, b):
 
 class Album:
     def __init__(self, directory=""):
+        self.cue_images = []
         self.tracklist = self.tracklist_from_folder(directory)
         if self.tracklist:
             self.title = self.tracklist[0].album
@@ -53,23 +105,12 @@ class Album:
 
     def tracklist_from_folder(self, directory_path):
         """
-        Generate a tracklist [] of Tracks from a directory that 
-        contains .mp3 or .flac audio files.
+        Generate a tracklist [] of Tracks from a directory of music files
+        (any format in audio_formats.MUSIC_EXTS; cue-sheet images list
+        their cue tracks instead).
 
         param directory_path: a pathlib Path
         """
-        def meta_check(tag, default=None):
-            """
-            helper: return metadata if it exists, return None otherwise
-            
-            :param tag: list of v
-            :param default: None
-            """
-            try:
-                return tag[0]
-            except (TypeError, IndexError):
-                return default
-    
         def int_or_none(value, default=0):
             """
             helper: return tracknumber metadata as integer if exists, otherwise
@@ -116,55 +157,50 @@ class Album:
         # scandir: file-type comes from the directory listing itself, not a
         # stat() per entry (each one a network round trip on a NAS)
         with os.scandir(directory_path) as entries:
-            files = [e.name for e in entries
-                     if e.name.lower().endswith(MUSIC_EXTS) and e.is_file()]
+            files = sorted(e.name for e in entries
+                           if is_music(e.name) and e.is_file())
+        lengths = {}
         for file in files:
             path = Path(root, file)
-            try:
-                track = mutagen.File(path)
-            except Exception:
+            tags = read_tags(path)
+            if tags is None:
                 continue
-            if track is None:
-                continue
-            length = track.info.length if track.info else 0
+            lengths[file] = tags['length']
+            tracklist.append(Track(
+                tracknumber=int_or_none(tags['tracknumber']),
+                title=tags['title'],
+                length=tags['length'],
+                album=tags['album'],
+                artist=tags['artist'],
+                year=tags['year'],
+                filename=file,
+                path=str(path)))
 
-            if file.lower().endswith('.flac'):
-                tracknumber = meta_check(track.get('tracknumber'))
-                tracknumber = int_or_none(tracknumber)
-                title = meta_check(track.get('title'))
-                album_title = meta_check(track.get('album'))
-                artist = meta_check(track.get('artist'))
-                year = meta_check(track.get('date'))
-                tracklist.append(Track(
-                    tracknumber=tracknumber,
-                    title=title,
-                    length=length,
-                    album=album_title,
-                    artist=artist,
-                    year=year,
-                    filename=file,
-                    path=str(path))
-                )
-
-            elif file.lower().endswith('.mp3'):
-                tracknumber = meta_check(track.get('TRCK'))
-                if tracknumber and '/' in tracknumber:
-                    tracknumber = tracknumber.split('/')[0]
-                tracknumber = int_or_none(tracknumber)
-                title = meta_check(track.get('TIT2'))
-                album_title = meta_check(track.get('TALB'))
-                artist = meta_check(track.get('TPE1'))
-                year = meta_check(track.get('TDRC'))
-                tracklist.append(Track(
-                    tracknumber=tracknumber,
-                    title=title,
-                    length=length,
-                    album=album_title,
-                    artist=artist,
-                    year=year,
-                    filename=file,
-                    path=str(path))
-                )
+        # Cue-sheet image rips: the big file is replaced by its cue tracks
+        # (playable before splitting — see cue.py / audio_formats)
+        self.cue_images = find_images(str(root), list(lengths), lengths)
+        if self.cue_images:
+            image_files = {img.file_path for img in self.cue_images}
+            images_by_file = {t.path: t for t in tracklist
+                              if t.path in image_files}
+            tracklist = [t for t in tracklist if t.path not in image_files]
+            number = 0
+            for img in self.cue_images:
+                src = images_by_file.get(img.file_path)
+                for ct in img.tracks:
+                    number += 1
+                    tracklist.append(Track(
+                        tracknumber=number,
+                        title=ct.title,
+                        length=ct.end - ct.start,
+                        album=img.title or (src.album if src else ''),
+                        artist=(ct.performer or img.performer
+                                or (src.artist if src else '')),
+                        year=img.date or (src.year if src else ''),
+                        filename=f'{number:02d} - {ct.title}' if ct.title
+                        else os.path.basename(img.file_path),
+                        path=make_cue_path(img.file_path, ct.start,
+                                           ct.end)))
 
         # Fallback: fill missing metadata from filenames and directory names
         for t in tracklist:
@@ -180,14 +216,15 @@ class Album:
                 t.album = dir_album
 
         # Filter out full-disc rips (single huge file alongside individual tracks)
-        if len(tracklist) > 2:
+        if len(tracklist) > 2 and not self.cue_images:
             lengths = sorted(t.length for t in tracklist)
             median = lengths[len(lengths) // 2]
             if median > 0:
                 tracklist = [t for t in tracklist if t.length < median * 5]
 
         # sort tracklist by track number and return
-        tracklist = sorted(tracklist, key=lambda t: t.tracknumber)
+        if not self.cue_images:
+            tracklist = sorted(tracklist, key=lambda t: t.tracknumber)
         return tracklist
     
     def __str__(self):

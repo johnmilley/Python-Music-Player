@@ -145,6 +145,8 @@ class App(QMainWindow):
         self.favorites_view = FavoritesView(self.fav_store)
         self.album_view.fav_store = self.fav_store
         self.album_view.favorites_changed.connect(self._on_favorites_changed)
+        self.album_view.split_requested.connect(self._split_cue_album)
+        self.player.playback.ffmpeg_missing.connect(self._on_ffmpeg_missing)
         self.favorites_view.collection_selected.connect(
             self._load_favorites_collection)
         self.favorites_view.shuffle_toggled.connect(self._on_shuffle_toggled)
@@ -2814,6 +2816,31 @@ class App(QMainWindow):
             self._drill_to_tracks()
         else:
             self._update_now_playing_link()
+
+    def _split_cue_album(self, album):
+        """'Split into Tracks…' on a cue-sheet image rip: split it, then
+        relist the folder (now ordinary per-track files)."""
+        from cue_split_dialog import split_album
+        style = theme.dialog_qss(self.effective_theme)
+        if not split_album(self, album, self.fav_store, style):
+            return
+        self._on_favorites_changed()
+        if same_listing(self.album_view.album, album):
+            self.album_view.load_album_listing(album.path)
+
+    def _on_ffmpeg_missing(self, path):
+        """A track needs ffmpeg (m4a, Opus, APE, DSF, a cue track...) and it
+        isn't installed: offer the download, then start the track again."""
+        from ffmpeg_setup import ensure_ffmpeg
+        self.player._set_play_icon(False)
+        self.player.timer.stop()
+        if not ensure_ffmpeg(self, 'play this track',
+                             theme.dialog_qss(self.effective_theme)):
+            self.player.panel.set_title('Needs ffmpeg to play')
+            return
+        cur = self.player.current_track
+        if cur is not None and str(getattr(cur, 'path', '')) == path:
+            self.player.play(self.player.album, self.player.track_pos)
 
     def _on_favorites_changed(self):
         """A track was (un)favourited or moved between playlists."""

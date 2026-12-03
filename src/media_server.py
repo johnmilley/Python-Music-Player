@@ -30,6 +30,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from album import AlbumCache
+import audio_formats
 from favorites import FavoritesStore
 import play_log
 
@@ -37,7 +38,9 @@ DEFAULT_PORT = 8642
 CHUNK = 64 * 1024
 CACHE_TTL = 30  # seconds between library re-walks
 
-AUDIO_TYPES = {'.flac': 'audio/flac', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4'}
+# Raw files a phone browser plays itself; every other music format (and
+# every cue track) goes out as a materialized FLAC via /api/track
+AUDIO_TYPES = audio_formats.BROWSER_TYPES
 IMAGE_TYPES = {'.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png'}
 STATIC_TYPES = {
     'index.html': 'text/html; charset=utf-8',
@@ -164,8 +167,7 @@ class LibraryCache:
         root_path = Path(root)
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
             dirnames.sort()
-            audio = sorted(f for f in filenames
-                           if f.lower().endswith(tuple(AUDIO_TYPES)))
+            audio = sorted(f for f in filenames if audio_formats.is_music(f))
             if not audio:
                 continue
             rel = Path(dirpath).relative_to(root_path)
@@ -363,6 +365,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._api_favorite_get(query)
         if len(segments) == 4 and segments[1] in ('stream', 'art'):
             return self._api_file(segments[1], segments[2], segments[3])
+        if len(segments) == 4 and segments[1] == 'track':
+            return self._api_track(segments[2], segments[3])
         return self._send_error_json(404, 'not found')
 
     def do_POST(self):
@@ -782,11 +786,15 @@ class _Handler(BaseHTTPRequestHandler):
         enc_id = quote(rel, safe='')
         art = [f'/api/art/{enc_id}/{quote(Path(p).name, safe="")}'
                for p in album.art_list]
+        def url(t):
+            if audio_formats.needs_materialize(t.path, tuple(AUDIO_TYPES)):
+                return f'/api/track/{enc_id}/{int(t.tracknumber or 0)}'
+            return f'/api/stream/{enc_id}/{quote(t.filename, safe="")}'
         tracks = [{
             'n': t.tracknumber,
             'title': t.title or t.filename,
             'length': t.length,
-            'url': f'/api/stream/{enc_id}/{quote(t.filename, safe="")}',
+            'url': url(t),
         } for t in album.tracklist]
         self._send_json({
             'id': rel,
@@ -812,6 +820,24 @@ class _Handler(BaseHTTPRequestHandler):
         if not path.is_file():
             return self._send_error_json(404, 'not found')
         self._send_file_ranged(path, ctype)
+
+
+    def _api_track(self, rel, n):
+        """A track the browser can't play from its raw file — a cue track
+        cut from its image, or APE/WV/DSF/Opus/... — as a FLAC decoded by
+        ffmpeg (first request waits for the decode; then it's cached and
+        ranged like any file). Resolved by tracknumber, like favourites."""
+        track = self._resolve_track(rel, n)
+        if track is None:
+            return self._send_error_json(404, 'not found')
+        try:
+            out = audio_formats.materialize(track.path)
+        except audio_formats.FFmpegMissing:
+            return self._send_error_json(
+                503, 'ffmpeg is needed for this track — install it from lp')
+        except (audio_formats.DecodeError, OSError) as e:
+            return self._send_error_json(500, f'decode failed: {e}')
+        self._send_file_ranged(Path(out), 'audio/flac')
 
 
 class _Server(ThreadingHTTPServer):

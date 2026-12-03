@@ -165,6 +165,24 @@ def track_list_qss(t, fs=None):
         #search-bar:focus {{
             border: 1px solid {accent};
         }}
+        #cue-bar {{
+            background-color: {t['bg_elevated']};
+            border: 1px solid {t['hairline']};
+        }}
+        #cue-bar-label {{
+            color: {t['fg_dim']};
+            font-family: {FONT};
+            font-size: {max(fs_t - 1, 7)}pt;
+        }}
+        #cue-bar-btn {{
+            font-family: {FONT};
+            font-size: {max(fs_t - 1, 7)}pt;
+            color: {accent_fg};
+            background-color: {accent};
+            border: none;
+            padding: 4px 10px;
+        }}
+        #cue-bar-btn:hover {{ background-color: {_alpha(accent, 220)}; }}
         {minimal_scrollbar_qss(t, '#track-list')}
     """
 

@@ -87,6 +87,24 @@ class FavoritesStore:
                                     if p != path]
         self.save()
 
+    def replace_paths(self, mapping):
+        """Re-point favourites (and playlist entries) from old paths to new
+        ones — e.g. cue tracks of an image that has just been split into
+        real files. mapping: {old_path: (new_path, new_filename)}."""
+        changed = False
+        for rec in self.favorites:
+            new = mapping.get(rec['path'])
+            if new and new[0] not in self._by_path:
+                rec['path'], rec['filename'] = new
+                changed = True
+        if not changed:
+            return
+        self._by_path = {f['path']: f for f in self.favorites}
+        for name, paths in self.playlists.items():
+            self.playlists[name] = [mapping[p][0] if p in mapping else p
+                                    for p in paths]
+        self.save()
+
     def toggle(self, track):
         """Flip a track's favourite state; returns True if now favourited."""
         if self.is_favorite(track.path):

@@ -1,2 +1,2 @@
 # Single source of the app version (About dialog, lp.spec bundle info).
-__version__ = '2.1.0'
+__version__ = '2.2.0'

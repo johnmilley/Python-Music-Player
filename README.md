@@ -23,7 +23,22 @@ lyrics, and vim-style keyboard navigation.
   library (mode tabs + album drill-down) and lyrics open as side panes
   that slide out from behind the art —
   see [docs/display-modes.md](docs/display-modes.md)
+- **Plays most music formats** — MP3, FLAC, WAV, AIFF and Ogg directly;
+  M4A (AAC/ALAC), Opus, WMA, APE, WavPack and DSD through ffmpeg, which lp
+  uses from your system or downloads on first need
+- **Cue-sheet rips** — albums stored as one big file with a `.cue` list
+  their real tracks and play right away; *Split into Tracks…* cuts them
+  into tagged FLAC files and offers to remove the original
 - **Favourites & playlists**, shuffle/repeat, and a phone remote (web client)
+- **CarPlay / native phone apps** — run a Subsonic server such as
+  [Gonic](https://github.com/sentriz/gonic) (folder browsing, like lp) on the
+  same music folder and point a Subsonic app (e.g. Amperfy) at it; put
+  `src/tee_proxy.py` in front of it and plays and favourites from those apps
+  land in lp's listening stats and favourites:
+
+  ```bash
+  python src/tee_proxy.py --library-root ~/Music --listen-port 4748 --upstream-port 4747
+  ```
 
 See [docs/architecture.md](docs/architecture.md) for a full module breakdown.
 

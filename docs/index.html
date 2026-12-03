@@ -242,7 +242,7 @@
     </nav>
     <div class="spacer"></div>
     <button class="iconbtn" id="theme-btn" title="Toggle dark / light (Shift+D, just like the app)">
-      <span id="theme-label">Light</span><kbd>⇧D</kbd>
+      <span id="theme-label">Light</span><kbd>SHIFT + D</kbd>
     </button>
     <a class="iconbtn" href="https://github.com/johnmilley/Python-Music-Player" title="Source on GitHub">GitHub</a>
   </div>
@@ -253,9 +253,9 @@
   <div class="hero">
     <div class="wrap hero-grid">
       <div>
-        <p class="eyebrow">Desktop music player · v2.1</p>
-        <h1>The album art is the window.</h1>
-        <p class="lede">lp plays your local music library, podcasts and internet radio. The cover fills a square window, the controls float over it, and the library and synced lyrics open beside it. You can drive the whole thing from the keyboard with vim keys.</p>
+        <p class="eyebrow">Desktop music player</p>
+        <h1>lp is for playing <em>and</em> listening</h1>
+        <p class="lede">lp plays your local music, podcasts, and internet radio.</p>
         <div class="cta">
           <a class="btn primary" href="#download">Download</a>
           <a class="btn" href="#usage">How to use it</a>
@@ -275,11 +275,10 @@
   <section id="features">
     <div class="wrap">
       <h2>Features</h2>
-      <p class="sub">Four listening modes sit behind one set of controls. The colours change with whatever you're playing.</p>
       <div class="cards">
         <div class="card"><i class="ico" style="--i:url(assets/icons/music_note.svg)"></i>
           <h3>Your music, from folders</h3>
-          <p>Point lp at a music folder and browse it as a tree. It plays FLAC, MP3 and anything else mutagen can read, and it copes with big libraries on a NAS.</p></div>
+          <p>Point lp at a music folder and browse it as a tree. It plays FLAC, MP3 and anything else <a target="_blank" href="https://mutagen.readthedocs.io/en/latest/api/index.html">mutagen</a> can read, and it copes with big libraries on a NAS.</p></div>
         <div class="card"><i class="ico" style="--i:url(assets/icons/podcast.svg)"></i>
           <h3>Podcasts</h3>
           <p>Search iTunes or add an RSS feed. Episodes download before they play and pick up where you left off. Show notes get clickable timestamps.</p></div>
@@ -291,10 +290,10 @@
           <p>Heart a track from the control panel, the tracklist or your phone. Playlists can mix albums and still play each song with its own cover.</p></div>
         <div class="card"><i class="ico" style="--i:url(assets/icons/lyrics.svg)"></i>
           <h3>Synced lyrics</h3>
-          <p>Lyrics come from LRCLIB and are saved next to the album. Timed lyrics scroll with the song, and clicking a line seeks to it.</p></div>
+          <p>Lyrics come from <a target="_blank" h="https://lrclib.net/">LRCLIB</a> and are saved in a lyrics subfolder alongside the album files. Timed lyrics scroll with the song, and clicking a line seeks to it.</p></div>
         <div class="card"><i class="ico" style="--i:url(assets/icons/shuffle.svg)"></i>
           <h3>Colours from the cover</h3>
-          <p>The accent colour is taken from the album art and checked for contrast, so it stays readable. Dark and light themes are both built in. This page does the same thing: try <kbd>⇧D</kbd>.</p></div>
+          <p>The accent colour is taken from the album art and checked readability. Dark and light themes are built in. <kbd>SHIFT + D</kbd></p></div>
       </div>
     </div>
   </section>
@@ -338,8 +337,8 @@
             </div>
             <div>
               <h3>Idle</h3>
-              <p class="sub" style="margin-bottom:16px">When the mouse stops, the panel fades out and only the album cover is left on screen. Keep the window small and always on top (<kbd>⇧T</kbd>), or pin the controls so they stay visible (<kbd>⇧P</kbd>).</p>
-              <p class="sub" style="margin-bottom:0">For a bigger view, <b>Max mode</b> (<kbd>⇧M</kbd> or double-click the art) goes fullscreen: the tracklist slides in on the left of the cover and the lyrics sit on the right, both in large type. Arrow keys step through the album's other scans: back covers, inserts and labels.</p>
+              <p class="sub" style="margin-bottom:16px">When the mouse stops, the panel fades out and only the album cover is left on screen. Keep the window small and always on top (<kbd>SHIFT + T</kbd>), or pin the controls so they stay visible (<kbd>SHIFT + P</kbd>).</p>
+              <p class="sub" style="margin-bottom:0">For a bigger view, <b>Max mode</b> (<kbd>SHIFT + M</kbd> or double-click the art) goes fullscreen: the tracklist slides in on the left of the cover and the lyrics sit on the right, both in large type. Arrow keys step through the album's other scans: back covers, inserts and labels.</p>
             </div>
           </div>
         </figure>
@@ -355,6 +354,8 @@
       <p class="sub">Most of these stay out of the way until you need them.</p>
       <div class="adv">
         <div><h3>Phone remote (web app)</h3><p>Turn on Preferences → Remote Access and lp starts a small web server that streams your library to your phone's browser. Add it to your home screen to use it like an app. It has the same control panel, shuffle and repeat, lyrics, favourites and lock-screen controls, and you can photograph a CD booklet to add it to the album's art.</p></div>
+        <div><h3>Any format, even one-file rips</h3><p>MP3, FLAC, WAV, AIFF and Ogg play directly. M4A, Opus, WMA, APE, WavPack and DSD play too, using ffmpeg, which lp downloads the first time it's needed. Albums ripped as one big file with a cue sheet show their real tracks, and <i>Split into Tracks…</i> turns them into separate files.</p></div>
+        <div><h3>In the car (CarPlay)</h3><p>For CarPlay and native phone apps, run a Subsonic server such as <a href="https://github.com/sentriz/gonic">Gonic</a> on the same music folder. Gonic browses by folder like lp does, and any Subsonic app (e.g. Amperfy) can then play your library in the car. Put lp's optional tee proxy (<code>src/tee_proxy.py</code>) in front of it and your plays and favourites from the car show up in lp too.</p></div>
         <div><h3>Listening stats</h3><p>A play counts after you've listened to half the track or four minutes, the same rule Last.fm uses. Preferences → Listening Stats shows top artists, albums and tracks, a calendar and your play history, and you can click through by year, month, artist or album.</p></div>
         <div><h3>Jump anywhere: <kbd>Ctrl</kbd>+<kbd>K</kbd></h3><p>Search your whole library for artists, albums and songs. Type a few letters of each word, like <code>big pi</code>, and press <kbd>Enter</kbd> to open an album or play a song. It works in max mode too.</p></div>
         <div><h3>Album art finder</h3><p>Find covers through iTunes, or download back covers, inserts and labels from Discogs into the album's art gallery. You can also add image files from your own folders.</p></div>
@@ -458,7 +459,7 @@ pyinstaller lp.spec</pre>
           <tr><td><kbd>.</kbd> <kbd>,</kbd></td><td>Volume up / down 5%</td></tr>
           <tr><td><kbd>m</kbd></td><td>Mute / unmute</td></tr>
           <tr><td><kbd>s</kbd></td><td>Shuffle</td></tr>
-          <tr><td><kbd>⇧H</kbd></td><td>Favourite the playing track</td></tr>
+          <tr><td><kbd>SHIFT + H</kbd></td><td>Favourite the playing track</td></tr>
         </table>
         <table>
           <caption>Library</caption>
@@ -474,11 +475,11 @@ pyinstaller lp.spec</pre>
           <caption>Window</caption>
           <tr><td><kbd>1</kbd>–<kbd>4</kbd></td><td>Music · Podcasts · Radio · Favourites</td></tr>
           <tr><td><kbd>0</kbd></td><td>Lyrics / show-notes pane</td></tr>
-          <tr><td><kbd>⇧M</kbd></td><td>Max mode (<kbd>Esc</kbd> exits)</td></tr>
-          <tr><td><kbd>⇧T</kbd></td><td>Always on top</td></tr>
-          <tr><td><kbd>⇧P</kbd></td><td>Pin the controls</td></tr>
-          <tr><td><kbd>⇧D</kbd></td><td>Dark / light</td></tr>
-          <tr><td><kbd>Ctrl</kbd>+<kbd>=</kbd> / <kbd>−</kbd></td><td>Text size</td></tr>
+          <tr><td><kbd>SHIFT + M</kbd></td><td>Max mode (<kbd>Esc</kbd> exits)</td></tr>
+          <tr><td><kbd>SHIFT + T</kbd></td><td>Always on top</td></tr>
+          <tr><td><kbd>SHIFT + P</kbd></td><td>Pin the controls</td></tr>
+          <tr><td><kbd>SHIFT + D</kbd></td><td>Dark / light</td></tr>
+          <tr><td><kbd>Ctrl </kbd>+ <kbd>=</kbd> / <kbd>−</kbd></td><td>Text size</td></tr>
           <tr><td><kbd>o</kbd> · <kbd>?</kbd> · <kbd>q</kbd></td><td>Menu · Shortcuts · Quit</td></tr>
         </table>
       </div>
@@ -487,22 +488,7 @@ pyinstaller lp.spec</pre>
 </main>
 
 <footer>
-  <div class="wrap">
-    <div class="panel" aria-label="Page controls">
-      <div class="r1"><span id="np">lp — The album art is the window.</span><span class="heart"><i class="ico" style="--i:url(assets/icons/heart_outline.svg);width:18px;height:18px"></i></span></div>
-      <div class="r2"><span id="pos">0:00</span><div class="bar"><i id="prog"></i></div><span id="len">-0:00</span></div>
-      <div class="r3">
-        <a href="#features" title="Features"><i class="ico" style="--i:url(assets/icons/tracklist.svg)"></i></a>
-        <div class="mid">
-          <a href="#screens" class="off" title="Screens"><i class="ico" style="--i:url(assets/icons/shuffle.svg)"></i></a>
-          <a href="#top" title="Back to top"><i class="ico" style="--i:url(assets/icons/skip_previous.svg)"></i></a>
-          <a href="#download" title="Download"><i class="ico" style="--i:url(assets/icons/pause.svg)"></i></a>
-          <a href="#usage" title="Usage"><i class="ico" style="--i:url(assets/icons/skip_next.svg)"></i></a>
-          <a href="#keys" class="off" title="Keyboard"><i class="ico" style="--i:url(assets/icons/repeat.svg)"></i></a>
-        </div>
-        <a href="https://github.com/johnmilley/Python-Music-Player" title="GitHub"><i class="ico" style="--i:url(assets/icons/more_horiz.svg)"></i></a>
-      </div>
-    </div>
+ 
     <p class="foot">lp is MIT licensed · Inter typeface under the SIL Open Font License · <a href="https://github.com/johnmilley/Python-Music-Player">Source on GitHub</a></p>
   </div>
 </footer>

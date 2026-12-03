@@ -12,8 +12,9 @@ from album_view import AlbumView
 from art_label import AlbumArtLabel
 from artwork_finder import ArtworkFinderDialog
 
-# media playback - find one that uses crossplat mediakeys out of the box
-from just_playback import Playback
+# media playback: just_playback behind a guard that decodes anything it
+# can't play natively (cue tracks, m4a, Opus, APE, DSF...) first
+from playback_engine import PlaybackEngine
 
 # pyqt5
 from PyQt5.QtWidgets import QApplication, QWidget, QVBoxLayout
@@ -123,8 +124,10 @@ class Player(QWidget):
 
         self.build_gui()
 
-        # just_playback: see notes/just_played_usage.png
-        self.playback = Playback()
+        # just_playback API (see notes/just_played_usage.png), via the
+        # engine — App connects its ffmpeg_missing/failed signals
+        self.playback = PlaybackEngine(self)
+        self.playback.failed.connect(self._on_playback_failed)
         # Playback volume 0..1 (App sets it, mute included) — re-applied
         # after every load_file+play, since a fresh load starts at full
         self.volume = 1.0
@@ -358,6 +361,9 @@ class Player(QWidget):
         if not self.current_track or not self.playback.playing:
             return
 
+        if self.playback.loading:
+            return   # still decoding — nothing is audible yet
+
         self._listened += self.APP_UPDATE_TIME / 1000.0
 
         pos = self.playback.curr_pos
@@ -464,6 +470,7 @@ class Player(QWidget):
             print(f"LOG: Unable to play: {e}")
             self._set_play_icon(False)
             self.panel.set_title(f"Error: could not play file")
+        self._prefetch_next()
 
         # Highlight the playing track — only if the tracklist is showing
         # this album (it may be browsing a different one)
@@ -500,6 +507,22 @@ class Player(QWidget):
                     pos_text=self.current_track.length_to_string(seek_to))
         except Exception as e:
             print(f"LOG: Unable to load track: {e}")
+
+    def _prefetch_next(self):
+        """Decode the next track ahead of time if it needs it (cue tracks,
+        m4a, APE...), so auto-advance doesn't wait on ffmpeg."""
+        lst = self.playlist.tracklist if self.playlist else []
+        nxt = self.playlist_pos + 1
+        if not self.shuffle and nxt < len(lst):
+            path = getattr(lst[nxt], 'path', '')
+            if path:
+                self.playback.prefetch(path)
+
+    def _on_playback_failed(self, message):
+        print(f"LOG: Unable to play: {message}")
+        self.timer.stop()
+        self._set_play_icon(False)
+        self.panel.set_title("Error: could not play file")
 
     def pause(self):
         self.playback.pause()
